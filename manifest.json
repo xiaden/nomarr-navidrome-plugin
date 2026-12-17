@@ -1,22 +1,33 @@
 {
   "name": "nomarr",
   "author": "Nomarr",
-  "version": "0.3.0",
-  "description": "Nomarr ML-powered audio similarity for Instant Mix and personal playlist generation",
+  "version": "0.4.0",
+  "description": "Nomarr audio-similarity Instant Mix and scheduled personal playlists",
   "website": "https://github.com/xiaden/nomarr",
   "permissions": {
     "http": {
-      "reason": "To query Nomarr API for ML-powered audio similarity and playlist generation",
-      "requiredHosts": ["*"]
+      "reason": "Call the Nomarr API (similar-track, playlist/generate). Hosts are pinned at build time: make package NOMARR_HOSTS=...",
+      "requiredHosts": [
+        "@NOMARR_HOSTS@"
+      ]
     },
-    "scheduler": {
-      "reason": "Schedule recurring personal playlist generation"
+    "library": {
+      "reason": "Required by the matcher service"
+    },
+    "matcher": {
+      "reason": "Resolve Nomarr's title/artist/album descriptors to library tracks, and describe seed and played tracks"
+    },
+    "scrobbleRetriever": {
+      "reason": "Read each configured user's play history to build their personal playlists"
     },
     "users": {
-      "reason": "Access user information for Subsonic API calls and playlist generation"
+      "reason": "Act as the configured users when writing their playlists"
     },
     "subsonicapi": {
-      "reason": "Manage personal playlists in Navidrome on behalf of configured users"
+      "reason": "List and write the configured users' own playlists"
+    },
+    "scheduler": {
+      "reason": "Run personal playlist generation on a schedule"
     }
   },
   "config": {
@@ -26,14 +37,25 @@
         "nomarr_url": {
           "type": "string",
           "title": "Nomarr API URL",
-          "description": "Base URL of your Nomarr instance (e.g. http://nomarr:8356)",
-          "minLength": 1
+          "description": "Base URL of Nomarr, e.g. http://nomarr:8356 on the same Docker network, or https://nomarr.example.org from outside. Its host must be one the plugin was built for.",
+          "minLength": 1,
+          "pattern": "^https?://"
         },
         "nomarr_api_key": {
           "type": "string",
           "title": "Nomarr API Key",
           "description": "API key for authenticating with Nomarr",
           "minLength": 1
+        },
+        "cf_access_client_id": {
+          "type": "string",
+          "title": "Cloudflare Access Client ID",
+          "description": "Optional. Service token ID when Nomarr sits behind Cloudflare Access (instances outside the LAN). Set together with the secret."
+        },
+        "cf_access_client_secret": {
+          "type": "string",
+          "title": "Cloudflare Access Client Secret",
+          "description": "Optional. Service token secret, sent as CF-Access-Client-Secret."
         },
         "backbone_id": {
           "type": "string",
@@ -105,11 +127,16 @@
                 "default": 5
               }
             },
-            "required": ["username"]
+            "required": [
+              "username"
+            ]
           }
         }
       },
-      "required": ["nomarr_url", "nomarr_api_key"]
+      "required": [
+        "nomarr_url",
+        "nomarr_api_key"
+      ]
     },
     "uiSchema": {
       "type": "VerticalLayout",
@@ -121,6 +148,17 @@
         {
           "type": "Control",
           "scope": "#/properties/nomarr_api_key",
+          "options": {
+            "format": "password"
+          }
+        },
+        {
+          "type": "Control",
+          "scope": "#/properties/cf_access_client_id"
+        },
+        {
+          "type": "Control",
+          "scope": "#/properties/cf_access_client_secret",
           "options": {
             "format": "password"
           }
