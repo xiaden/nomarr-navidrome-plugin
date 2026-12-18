@@ -128,7 +128,7 @@ func TestErrorsNameCauseWithoutLeakingKey(t *testing.T) {
 	}{
 		{302, "", "Cloudflare Access"},
 		{401, "application/json", "enrolment code"}, // Nomarr's own answer
-		{401, "text/html", "Access service token"}, // Access without (valid) service token
+		{401, "text/html", "Access service token"},  // Access without (valid) service token
 	}
 	for _, c := range cases {
 		status, want, ctype := c.status, c.want, c.ctype
@@ -287,7 +287,7 @@ func TestGenerateForUserFlow(t *testing.T) {
 		}
 		return `{"subsonic-response":{"status":"ok"}}`, nil
 	}
-	if err := generateForUser(cfg, userConfig{Username: "ann"}); err != nil {
+	if err := generateForUser(cfg, userConfig{Username: "ann", Moods: []string{}}); err != nil {
 		t.Fatal(err)
 	}
 	if len(gen.TopPlays) != 1 || gen.TopPlays[0].Playcount != 2 || gen.TopPlays[0].Track.Title != "Played" || *gen.TopPlays[0].LastPlayed != 200 {
@@ -384,5 +384,59 @@ func TestRefusedEnrolment(t *testing.T) {
 	configFunc = cfgMap(baseConfig)
 	if _, err := loadConfig(); err == nil || !strings.Contains(err.Error(), "not enrolled") {
 		t.Fatalf("no credentials: %v", err)
+	}
+}
+
+// REQ mood mixes: each configured mood becomes the user's "<Mood> Mix"
+// playlist; the seed comes from their most played, and a seed Nomarr does not
+// know (404) moves on to the next one. Unset moods mean all six.
+func TestMoodMixesWritePlaylistPerMood(t *testing.T) {
+	cfg := enrolledConfig(t)
+	plays := []trackPlay{{Track: songDescriptor{Title: "Unknown", Artist: "A"}}, {Track: songDescriptor{Title: "Known", Artist: "A"}}}
+	var seeds []string
+	withSend(t, func(r host.HTTPRequest) (*host.HTTPResponse, error) {
+		var req moodRequest
+		_ = json.Unmarshal(r.Body, &req)
+		seeds = append(seeds, req.Mood+":"+req.Seed.Title)
+		if req.Seed.Title == "Unknown" {
+			return &host.HTTPResponse{StatusCode: 404, Body: []byte(`{"detail":"seed"}`), Headers: map[string]string{"Content-Type": "application/json"}}, nil
+		}
+		return jsonResp(200, similarResponse{Songs: []songDescriptor{{Title: "M1", Artist: "B"}}}), nil
+	})
+	withMatch(t, func(refs []types.SongRef, o host.MatchOptions) ([]*types.Track, error) {
+		return []*types.Track{{ID: "m1"}}, nil
+	})
+	old, oldNow := subsonicFunc, nowFunc
+	t.Cleanup(func() { subsonicFunc, nowFunc = old, oldNow })
+	nowFunc = func() time.Time { return time.Unix(0, 0) } // day 0: start at the most played
+	var names []string
+	subsonicFunc = func(uri string) (string, error) {
+		u, _ := url.Parse(uri)
+		names = append(names, u.Query().Get("name"))
+		return `{"subsonic-response":{"status":"ok"}}`, nil
+	}
+	var tally writeTally
+	moodMixes(cfg, userConfig{Username: "ann", Moods: []string{"happy", "Sad", "bogus"}}, plays, map[string]string{}, &tally)
+	if tally.written != 2 || strings.Join(names, ",") != "Happy Mix,Sad Mix" {
+		t.Fatalf("tally %+v names %v", tally, names)
+	}
+	if strings.Join(seeds, ",") != "happy:Unknown,happy:Known,sad:Unknown,sad:Known" {
+		t.Fatalf("seeds %v", seeds)
+	}
+	if len(userMoods(userConfig{})) != 6 || len(userMoods(userConfig{Moods: []string{}})) != 0 {
+		t.Fatal("unset moods must mean all, empty none")
+	}
+}
+
+// REQ mood seeds rotate daily through the user's ten most played.
+func TestSeedOrderRotates(t *testing.T) {
+	if got := seedOrder(20, 8); len(got) != 5 || got[0] != 8 || got[2] != 0 {
+		t.Fatalf("%v", got)
+	}
+	if got := seedOrder(2, 3); len(got) != 2 || got[0] != 1 || got[1] != 0 {
+		t.Fatalf("%v", got)
+	}
+	if seedOrder(0, 1) != nil {
+		t.Fatal("no plays")
 	}
 }

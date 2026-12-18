@@ -243,54 +243,78 @@ func generateForUser(cfg pluginConfig, user userConfig) error {
 	if err != nil {
 		return err
 	}
-	if resp.Status != "ok" {
-		logf(pdk.LogInfo, "user %s: nomarr status %q: %s", user.Username, resp.Status, resp.Message)
-		return nil
-	}
-
 	existing, err := ownedPlaylists(user.Username)
 	if err != nil {
 		return fmt.Errorf("listing playlists: %w", err)
 	}
-	var written, skipped, failed int
-	for _, pl := range resp.Playlists {
-		name := strings.TrimSpace(pl.PlaylistName)
-		if name == "" {
-			skipped++
-			continue
+	var tally writeTally
+	if resp.Status == "ok" {
+		for _, pl := range resp.Playlists {
+			tally.add(writeDescriptors(user.Username, pl.PlaylistName, pl.Songs, existing))
 		}
-		refs := make([]types.SongRef, 0, len(pl.Songs))
-		for _, d := range pl.Songs {
-			if d.Title != "" {
-				refs = append(refs, songRefFromDescriptor(d))
-			}
-		}
-		tracks, err := matchAll(refs, host.MatchOptions{Username: user.Username})
-		if err != nil {
-			logf(pdk.LogError, "user %s, playlist %q: matching failed: %v", user.Username, name, err)
-			failed++
-			continue
-		}
-		ids, unmatched := matchedIDs(tracks)
-		if len(ids) == 0 {
-			logf(pdk.LogWarn, "user %s, playlist %q: none of %d tracks are in this library", user.Username, name, len(refs))
-			skipped++
-			continue
-		}
-		action, err := writePlaylist(user.Username, name, ids, existing)
-		if err != nil {
-			logf(pdk.LogError, "user %s, playlist %q: %v", user.Username, name, err)
-			failed++
-			continue
-		}
-		written++
-		logf(pdk.LogInfo, "user %s: %s playlist %q with %d tracks (%d not in library)", user.Username, action, name, len(ids), unmatched)
+	} else {
+		logf(pdk.LogInfo, "user %s: nomarr status %q: %s", user.Username, resp.Status, resp.Message)
 	}
-	logf(pdk.LogInfo, "user %s: %d playlists written, %d skipped, %d failed (from %d plays)", user.Username, written, skipped, failed, len(plays))
-	if failed > 0 {
-		return fmt.Errorf("%d playlists failed", failed)
+	moodMixes(cfg, user, plays, existing, &tally)
+	logf(pdk.LogInfo, "user %s: %d playlists written, %d skipped, %d failed (from %d plays)",
+		user.Username, tally.written, tally.skipped, tally.failed, len(plays))
+	if tally.failed > 0 {
+		return fmt.Errorf("%d playlists failed", tally.failed)
 	}
 	return nil
+}
+
+type writeResult int
+
+const (
+	resultWritten writeResult = iota
+	resultSkipped
+	resultFailed
+)
+
+type writeTally struct{ written, skipped, failed int }
+
+func (t *writeTally) add(r writeResult) {
+	switch r {
+	case resultWritten:
+		t.written++
+	case resultSkipped:
+		t.skipped++
+	default:
+		t.failed++
+	}
+}
+
+// writeDescriptors matches Nomarr's descriptors against the library as the
+// user and writes them as the user's playlist called name.
+func writeDescriptors(username, name string, songs []songDescriptor, existing map[string]string) writeResult {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return resultSkipped
+	}
+	refs := make([]types.SongRef, 0, len(songs))
+	for _, d := range songs {
+		if d.Title != "" {
+			refs = append(refs, songRefFromDescriptor(d))
+		}
+	}
+	tracks, err := matchAll(refs, host.MatchOptions{Username: username})
+	if err != nil {
+		logf(pdk.LogError, "user %s, playlist %q: matching failed: %v", username, name, err)
+		return resultFailed
+	}
+	ids, unmatched := matchedIDs(tracks)
+	if len(ids) == 0 {
+		logf(pdk.LogWarn, "user %s, playlist %q: none of %d tracks are in this library", username, name, len(refs))
+		return resultSkipped
+	}
+	action, err := writePlaylist(username, name, ids, existing)
+	if err != nil {
+		logf(pdk.LogError, "user %s, playlist %q: %v", username, name, err)
+		return resultFailed
+	}
+	logf(pdk.LogInfo, "user %s: %s playlist %q with %d tracks (%d not in library)", username, action, name, len(ids), unmatched)
+	return resultWritten
 }
 
 // generateAllPlaylists runs playlist generation for every configured user.

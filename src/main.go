@@ -16,7 +16,7 @@ import (
 	"github.com/navidrome/navidrome/plugins/pdk/go/scheduler"
 )
 
-const pluginVersion = "0.5.0"
+const pluginVersion = "0.6.0"
 
 type nomarrPlugin struct{}
 
