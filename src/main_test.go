@@ -102,9 +102,20 @@ func TestRequestsCarryBearerAndAccessToken(t *testing.T) {
 // cause, and the key never appears in the error text.
 func TestErrorsNameCauseWithoutLeakingKey(t *testing.T) {
 	cfg, _ := parseConfig(cfgMap(baseConfig))
-	for status, want := range map[int32]string{302: "Cloudflare Access", 401: "API key"} {
+	cases := []struct {
+		status int32
+		ctype  string
+		want   string
+	}{
+		{302, "", "Cloudflare Access"},
+		{401, "application/json", "API key"},       // Nomarr's own answer
+		{401, "text/html", "Access service token"}, // Access without (valid) service token
+	}
+	for _, c := range cases {
+		status, want, ctype := c.status, c.want, c.ctype
 		withSend(t, func(host.HTTPRequest) (*host.HTTPResponse, error) {
-			return &host.HTTPResponse{StatusCode: status, Headers: map[string]string{"Location": "https://x.cloudflareaccess.com/"}}, nil
+			return &host.HTTPResponse{StatusCode: status, Headers: map[string]string{
+				"Location": "https://x.cloudflareaccess.com/", "Content-Type": ctype, "Cf-Ray": "abc"}}, nil
 		})
 		err := postJSON(cfg, "/p", 1, &struct{}{}, time.Second, 3)
 		if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "k-secret") {
