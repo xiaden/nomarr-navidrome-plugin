@@ -157,11 +157,20 @@ the user's playlist "Happy Mix", "Sad Mix", "Aggressive Mix", "Relaxed Mix",
 "Party Mix" or "Danceable Mix". Navidrome gives plugins no UI of their own, so
 playlists are how mood mixes reach the player.
 
-1. The seed is one of the user's 10 most played tracks, a different one each
-   day. If Nomarr does not know it (404), the next most played is tried, up to 5.
-   Each mood is its own queued job.
-2. `POST /api/v1/navidrome/mood-mix` returns songs carrying that mood, ranked
-   by how close their kind of the mood is to the seed's (12 s per seed, 15 s in all).
+1. The **plays** job also collects the user's play history for mood seeding:
+   the time of every play in the last 28 days, and the year's play count for
+   each of their 200 most played tracks.
+2. Each mood is its own queued job. It sends that history to
+   `POST /api/v1/navidrome/mood-mix` (20 s timeout), and Nomarr picks the seed:
+   - only plays of songs that carry the mood count;
+   - the window starts at 7 days and widens a week at a time until it holds
+     at least 3 such plays, up to 4 weeks; past that, the year's play counts
+     are used;
+   - each play's weight halves for every week of age;
+   - the seed is the weighted medoid of those songs in the mood's own subspace.
+   Nomarr returns songs carrying the mood, ranked by how close their kind of
+   it is to the seed's. When nothing played carries the mood, Nomarr answers
+   404 and the existing playlist is left as it was.
 3. The songs are matched and written like the other playlists. `max_songs`
    sets the length (default 50, at most 100).
 

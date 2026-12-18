@@ -60,14 +60,16 @@ var (
 
 // playStat aggregates one track's scrobbles.
 type playStat struct {
-	ID    string
-	Count int
-	Last  int64
+	ID     string
+	Count  int
+	Last   int64
+	Recent []int64 // play times within moodRecentWindow, newest first
 }
 
 // collectPlays counts the user's scrobbles in the history window, most played first.
 func collectPlays(username string, since time.Time) ([]playStat, error) {
 	from := since.Unix()
+	recentFrom := nowFunc().Add(-moodRecentWindow).Unix()
 	opts := host.ScrobbleOptions{FromTimestamp: &from, Descending: true, MaxItems: 5000}
 	stats := map[string]*playStat{}
 	total := 0
@@ -83,6 +85,9 @@ func collectPlays(username string, since time.Time) ([]playStat, error) {
 				stats[s.MediaFileID] = st
 			}
 			st.Count++
+			if s.SubmissionTime >= recentFrom {
+				st.Recent = append(st.Recent, s.SubmissionTime)
+			}
 			if s.SubmissionTime > st.Last {
 				st.Last = s.SubmissionTime
 			}
@@ -126,28 +131,42 @@ func matchAll(refs []types.SongRef, opts host.MatchOptions) ([]*types.Track, err
 	return out, nil
 }
 
-// topPlays turns the most played library tracks into descriptors for Nomarr.
-func topPlays(stats []playStat) ([]trackPlay, error) {
-	if len(stats) > maxTopPlays {
-		stats = stats[:maxTopPlays]
-	}
-	refs := make([]types.SongRef, len(stats))
+// describePlays describes the tracks Nomarr needs: the most played (for
+// playlists and the mood fallback) and every track played recently (for mood
+// seeds). Tracks deleted since they were played are left out.
+func describePlays(stats []playStat) (map[string]songDescriptor, error) {
+	refs := make([]types.SongRef, 0, maxTopPlays)
 	for i, st := range stats {
-		refs[i] = types.SongRef{ID: st.ID}
+		if i < maxTopPlays || len(st.Recent) > 0 {
+			refs = append(refs, types.SongRef{ID: st.ID})
+		}
 	}
 	tracks, err := matchAll(refs, host.MatchOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("describing played tracks: %w", err)
 	}
-	plays := make([]trackPlay, 0, len(stats))
+	out := make(map[string]songDescriptor, len(tracks))
 	for i, t := range tracks {
-		if t == nil || t.ID != stats[i].ID || t.Title == "" {
-			continue // deleted since it was played
+		if t != nil && t.ID == refs[i].ID && t.Title != "" {
+			out[t.ID] = descriptorFromTrack(t)
 		}
-		last := stats[i].Last
-		plays = append(plays, trackPlay{Track: descriptorFromTrack(t), Playcount: stats[i].Count, LastPlayed: &last})
 	}
-	return plays, nil
+	return out, nil
+}
+
+// topPlays is the most played described tracks, for playlist generation.
+func topPlays(stats []playStat, described map[string]songDescriptor) []trackPlay {
+	plays := make([]trackPlay, 0, maxTopPlays)
+	for i, st := range stats {
+		if i >= maxTopPlays {
+			break
+		}
+		if d, ok := described[st.ID]; ok {
+			last := st.Last
+			plays = append(plays, trackPlay{Track: d, Playcount: st.Count, LastPlayed: &last})
+		}
+	}
+	return plays
 }
 
 // subsonicAs calls a Subsonic endpoint as the given user.

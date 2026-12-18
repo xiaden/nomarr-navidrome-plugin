@@ -19,7 +19,8 @@ import (
 //	generate ask Nomarr for the user's playlists; queue a write per playlist
 //	         and a mood job per mood
 //	write    match one playlist against the library and write it
-//	mood     ask Nomarr for one mood mix, match and write it
+//	mood     ask Nomarr for one mood mix seeded from the play history,
+//	         match and write it
 //
 // The queue runs one job at a time and retries a failed job twice.
 
@@ -38,12 +39,13 @@ var (
 )
 
 type job struct {
-	Kind  string           `json:"kind"`
-	User  userConfig       `json:"user"`
-	Plays []trackPlay      `json:"plays,omitempty"`
-	Name  string           `json:"name,omitempty"`
-	Songs []songDescriptor `json:"songs,omitempty"`
-	Mood  string           `json:"mood,omitempty"`
+	Kind    string           `json:"kind"`
+	User    userConfig       `json:"user"`
+	Plays   []trackPlay      `json:"plays,omitempty"`
+	History []historyEntry   `json:"history,omitempty"`
+	Name    string           `json:"name,omitempty"`
+	Songs   []songDescriptor `json:"songs,omitempty"`
+	Mood    string           `json:"mood,omitempty"`
 }
 
 func enqueue(j job) error {
@@ -101,13 +103,13 @@ func runJob(payload []byte) (string, error) {
 	case "write":
 		return writeJob(u, j.Name, j.Songs)
 	case "mood":
-		songs, found, err := moodMix(cfg, j.User, j.Mood, j.Plays)
+		songs, found, err := moodMix(cfg, j.User, j.Mood, j.History)
 		if err != nil {
 			logf(pdk.LogError, "user %s, playlist %q: %v", u, moodPlaylistName(j.Mood), err)
 			return "", err
 		}
 		if !found {
-			logf(pdk.LogWarn, "user %s, playlist %q: Nomarr knows none of the seed tracks", u, moodPlaylistName(j.Mood))
+			logf(pdk.LogInfo, "user %s, playlist %q: nothing played carries this mood; playlist left as it was", u, moodPlaylistName(j.Mood))
 			return "skipped", nil
 		}
 		return writeJob(u, moodPlaylistName(j.Mood), songs)
@@ -121,15 +123,16 @@ func playsJob(j job) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	plays, err := topPlays(stats)
+	described, err := describePlays(stats)
 	if err != nil {
 		return "", err
 	}
+	plays := topPlays(stats, described)
 	if len(plays) == 0 {
 		logf(pdk.LogInfo, "user %s: no play history in the last year, skipping", j.User.Username)
 		return "no plays", nil
 	}
-	return "queued generate", enqueue(job{Kind: "generate", User: j.User, Plays: plays})
+	return "queued generate", enqueue(job{Kind: "generate", User: j.User, Plays: plays, History: moodHistory(stats, described)})
 }
 
 func generateJob(cfg pluginConfig, j job) (string, error) {
@@ -157,9 +160,8 @@ func generateJob(cfg pluginConfig, j job) (string, error) {
 	} else {
 		logf(pdk.LogInfo, "user %s: nomarr status %q: %s", user.Username, resp.Status, resp.Message)
 	}
-	seeds := j.Plays[:min(len(j.Plays), moodSeedPool)]
 	for _, mood := range userMoods(user) {
-		if err := enqueue(job{Kind: "mood", User: user, Mood: mood, Plays: seeds}); err != nil {
+		if err := enqueue(job{Kind: "mood", User: user, Mood: mood, History: j.History}); err != nil {
 			return "", err
 		}
 		queued++

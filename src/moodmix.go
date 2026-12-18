@@ -16,18 +16,59 @@ import (
 var allMoods = []string{"happy", "sad", "aggressive", "relaxed", "party", "danceable"}
 
 const (
-	moodTimeout      = 12 * time.Second
-	moodBudget       = 15 * time.Second // stop trying seeds after this
-	moodSeedPool     = 10               // seeds rotate nightly through the user's most played
-	moodSeedTries    = 5                // seeds tried when Nomarr does not know one (404)
+	moodTimeout      = 20 * time.Second
+	moodSeedPool     = 10 // seeds rotate nightly through the user's most played
+	moodSeedTries    = 5  // seeds tried when Nomarr does not know one (404)
 	defaultMoodSongs = 50
 	maxMoodSongs     = 100 // Nomarr's limit
 )
 
 type moodRequest struct {
-	Seed  songDescriptor `json:"seed"`
-	Mood  string         `json:"mood"`
-	Count int            `json:"count"`
+	Seed    *songDescriptor `json:"seed,omitempty"`
+	History []historyEntry  `json:"history,omitempty"`
+	Now     int64           `json:"now,omitempty"`
+	Mood    string          `json:"mood"`
+	Count   int             `json:"count"`
+}
+
+// historyEntry is one played track for mood seeding: Nomarr picks the plays
+// that carry the mood, weights recent ones (PlayTimes, last four weeks) and
+// falls back to the year's Playcount (see the README).
+type historyEntry struct {
+	Track     songDescriptor `json:"track"`
+	PlayTimes []int64        `json:"play_times"`
+	Playcount int            `json:"playcount"`
+}
+
+type moodResponse struct {
+	Songs      []songDescriptor `json:"songs"`
+	Seed       *songDescriptor  `json:"seed,omitempty"`
+	WindowDays *int             `json:"window_days,omitempty"`
+}
+
+// moodRecentWindow is how far back play times go: Nomarr widens a week at a
+// time up to four weeks before falling back to the year.
+const moodRecentWindow = 28 * 24 * time.Hour
+
+// moodHistory lists every recently played track plus the most played of the
+// year, with their play times and counts.
+func moodHistory(stats []playStat, described map[string]songDescriptor) []historyEntry {
+	out := make([]historyEntry, 0, maxTopPlays)
+	for i, st := range stats {
+		if i >= maxTopPlays && len(st.Recent) == 0 {
+			continue
+		}
+		d, ok := described[st.ID]
+		if !ok {
+			continue
+		}
+		times := st.Recent
+		if times == nil {
+			times = []int64{}
+		}
+		out = append(out, historyEntry{Track: d, PlayTimes: times, Playcount: st.Count})
+	}
+	return out
 }
 
 func moodPlaylistName(mood string) string {
@@ -55,48 +96,30 @@ func userMoods(u userConfig) []string {
 	return out
 }
 
-// seedOrder lists play indexes to try as seeds: starting at today's slot in
-// the user's most played, then onward.
-func seedOrder(n int, day int64) []int {
-	pool := min(n, moodSeedPool)
-	if pool == 0 {
-		return nil
-	}
-	start := int(day % int64(pool))
-	tries := min(moodSeedTries, n)
-	out := make([]int, 0, tries)
-	for i := 0; i < tries; i++ {
-		out = append(out, (start+i)%pool)
-	}
-	return out
-}
-
 func isNomarrNotFound(err error) bool {
 	var ae *apiError
 	return errors.As(err, &ae) && ae.Status == 404 && !ae.fromCloudflare
 }
 
-// moodMix asks Nomarr for the mood's songs, trying seeds in order until one
-// is known. found is false when Nomarr knows none of them.
-func moodMix(cfg pluginConfig, user userConfig, mood string, seeds []trackPlay) (songs []songDescriptor, found bool, err error) {
+// moodMix asks Nomarr for the mood's songs, seeded from the user's play
+// history. found is false when nothing in the history carries the mood (404).
+func moodMix(cfg pluginConfig, user userConfig, mood string, history []historyEntry) (songs []songDescriptor, found bool, err error) {
 	count := defaultMoodSongs
 	if user.MaxSongs != nil && *user.MaxSongs > 0 {
 		count = min(*user.MaxSongs, maxMoodSongs)
 	}
-	deadline := nowFunc().Add(moodBudget)
-	for _, i := range seedOrder(len(seeds), nowFunc().Unix()/86400) {
-		if nowFunc().After(deadline) {
-			break
-		}
-		var resp similarResponse
-		err = postJSON(cfg, "/api/v1/navidrome/mood-mix",
-			moodRequest{Seed: seeds[i].Track, Mood: mood, Count: count}, &resp, moodTimeout, 1)
-		if err == nil {
-			return resp.Songs, true, nil
-		}
-		if !isNomarrNotFound(err) {
-			return nil, false, err
-		}
+	var resp moodResponse
+	err = postJSON(cfg, "/api/v1/navidrome/mood-mix",
+		moodRequest{History: history, Now: nowFunc().Unix(), Mood: mood, Count: count}, &resp, moodTimeout, 1)
+	if isNomarrNotFound(err) {
+		return nil, false, nil
 	}
-	return nil, false, nil
+	if err != nil {
+		return nil, false, err
+	}
+	if resp.Seed != nil && resp.WindowDays != nil {
+		logf(pdk.LogInfo, "user %s, %s: seeded from %q by %s (%d days)", user.Username, moodPlaylistName(mood),
+			resp.Seed.Title, resp.Seed.Artist, *resp.WindowDays)
+	}
+	return resp.Songs, true, nil
 }
