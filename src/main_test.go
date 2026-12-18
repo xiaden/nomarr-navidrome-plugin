@@ -522,3 +522,50 @@ func TestJobFailuresRetryOrDrop(t *testing.T) {
 		t.Fatalf("bad payload: %q %v", res, err)
 	}
 }
+
+// REQ genre cleanup: genre mixes Nomarr no longer returns are deleted, but
+// only ones the plugin can tell it wrote. First run (no record): owned
+// "Your … Mix" playlists created since the plugin started are swept, while
+// older look-alikes, mood mixes and this run's playlists stay. Later runs
+// delete only recorded genre names that dropped out.
+func TestGenreCleanupDeletesOnlyOwnStaleMixes(t *testing.T) {
+	kv := fakeKV{}
+	withKV(t, kv)
+	old := subsonicFunc
+	t.Cleanup(func() { subsonicFunc = old })
+	lists := `[
+		{"id":"1","name":"Your Death Metal Mix","owner":"ann","created":"2026-12-18T03:00:20Z"},
+		{"id":"2","name":"Your Metal Mix","owner":"ann","created":"2026-12-18T03:00:21Z"},
+		{"id":"3","name":"Your Road Trip Mix","owner":"ann","created":"2025-06-01T10:00:00Z"},
+		{"id":"4","name":"Happy Mix","owner":"ann","created":"2026-12-18T03:01:00Z"},
+		{"id":"5","name":"Discover Weekly","owner":"ann","created":"2026-12-18T03:00:10Z"},
+		{"id":"6","name":"Your Power Metal Mix","owner":"bob","created":"2026-12-18T03:00:22Z"}]`
+	var deleted []string
+	subsonicFunc = func(uri string) (string, error) {
+		u, _ := url.Parse(uri)
+		switch u.Path {
+		case "getPlaylists":
+			return `{"subsonic-response":{"status":"ok","playlists":{"playlist":` + lists + `}}}`, nil
+		case "deletePlaylist":
+			if u.Query().Get("u") != "ann" {
+				t.Fatalf("deleted as %q", u.Query().Get("u"))
+			}
+			deleted = append(deleted, u.Query().Get("id"))
+		}
+		return `{"subsonic-response":{"status":"ok"}}`, nil
+	}
+	keep := map[string]bool{"Your Metal Mix": true, "Discover Weekly": true}
+	cleanupGenreMixes("ann", []string{"Your Metal Mix"}, keep)
+	if strings.Join(deleted, ",") != "1" {
+		t.Fatalf("first run deleted %v", deleted)
+	}
+	if string(kv[genreMixesKeyPrefix+"ann"]) != `["Your Metal Mix"]` {
+		t.Fatalf("recorded %s", kv[genreMixesKeyPrefix+"ann"])
+	}
+	// Next run: Metal drops out; the old-looking Road Trip mix is never touched.
+	deleted = nil
+	cleanupGenreMixes("ann", nil, map[string]bool{"Discover Weekly": true})
+	if strings.Join(deleted, ",") != "2" {
+		t.Fatalf("second run deleted %v", deleted)
+	}
+}

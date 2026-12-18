@@ -1,7 +1,7 @@
 {
   "name": "nomarr",
   "author": "Nomarr",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "Nomarr audio-similarity Instant Mix, scheduled personal playlists and mood mixes",
   "website": "https://github.com/xiaden/nomarr",
   "permissions": {
