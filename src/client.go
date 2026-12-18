@@ -65,10 +65,12 @@ func classify(resp *host.HTTPResponse) error {
 	case resp.StatusCode >= 300 && resp.StatusCode < 400:
 		e.Hint = "redirected, most likely to a Cloudflare Access login: set the Access service token or a bypass"
 		e.Body = "Location: " + resp.Headers["Location"]
+	case (resp.StatusCode == 401 || resp.StatusCode == 403) && !isJSON(resp):
+		// Nomarr answers in JSON; an HTML 401/403 comes from Cloudflare.
+		e.Hint = "blocked at Cloudflare Access or WAF: check the Access service token"
+		e.Body = truncate(resp.Body, 80)
 	case resp.StatusCode == 401:
 		e.Hint = "Nomarr rejected the API key"
-	case resp.StatusCode == 403 && resp.Headers["Cf-Ray"] != "":
-		e.Hint = "blocked at Cloudflare (Access or WAF)"
 	case resp.StatusCode == 404:
 		e.Hint = "not found: wrong nomarr_url, or the seed track is not in Nomarr"
 	case resp.StatusCode == 422:
@@ -115,4 +117,13 @@ func postJSON(cfg pluginConfig, path string, body, out any, timeout time.Duratio
 		return nil
 	}
 	return lastErr
+}
+
+func isJSON(resp *host.HTTPResponse) bool {
+	for k, v := range resp.Headers {
+		if strings.EqualFold(k, "Content-Type") {
+			return strings.Contains(strings.ToLower(v), "json")
+		}
+	}
+	return false
 }
