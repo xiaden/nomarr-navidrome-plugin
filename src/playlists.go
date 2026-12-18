@@ -193,15 +193,34 @@ func subsonicAs(endpoint string, params url.Values, username string) (map[string
 // ownedPlaylists maps playlist name to id for playlists the user owns. Public
 // playlists of other users are left out, so they are never overwritten.
 func ownedPlaylists(username string) (map[string]string, error) {
+	list, err := ownedPlaylistList(username)
+	if err != nil {
+		return nil, err
+	}
+	owned := make(map[string]string, len(list))
+	for _, p := range list {
+		owned[p.Name] = p.ID
+	}
+	return owned, nil
+}
+
+type ownedPlaylist struct {
+	ID      string
+	Name    string
+	Created time.Time
+}
+
+func ownedPlaylistList(username string) ([]ownedPlaylist, error) {
 	resp, err := subsonicAs("getPlaylists", url.Values{}, username)
 	if err != nil {
 		return nil, err
 	}
 	var body struct {
 		Playlist []struct {
-			ID    string `json:"id"`
-			Name  string `json:"name"`
-			Owner string `json:"owner"`
+			ID      string `json:"id"`
+			Name    string `json:"name"`
+			Owner   string `json:"owner"`
+			Created string `json:"created"`
 		} `json:"playlist"`
 	}
 	if raw, ok := resp["playlists"]; ok {
@@ -209,13 +228,14 @@ func ownedPlaylists(username string) (map[string]string, error) {
 			return nil, fmt.Errorf("getPlaylists: %w", err)
 		}
 	}
-	owned := make(map[string]string, len(body.Playlist))
+	out := make([]ownedPlaylist, 0, len(body.Playlist))
 	for _, p := range body.Playlist {
 		if strings.EqualFold(p.Owner, username) {
-			owned[p.Name] = p.ID
+			created, _ := time.Parse(time.RFC3339Nano, p.Created)
+			out = append(out, ownedPlaylist{ID: p.ID, Name: p.Name, Created: created})
 		}
 	}
-	return owned, nil
+	return out, nil
 }
 
 // writePlaylist creates the playlist, or replaces the tracks of the user's

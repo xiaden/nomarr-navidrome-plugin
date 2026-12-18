@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/navidrome/navidrome/plugins/pdk/go/host"
@@ -151,12 +152,20 @@ func generateJob(cfg pluginConfig, j job) (string, error) {
 	}
 	queued := 0
 	if resp.Status == "ok" {
+		keep := map[string]bool{}
+		var genre []string
 		for _, pl := range resp.Playlists {
+			name := strings.TrimSpace(pl.PlaylistName)
+			keep[name] = true
+			if isGenreType(pl.PlaylistType) {
+				genre = append(genre, name)
+			}
 			if err := enqueue(job{Kind: "write", User: user, Name: pl.PlaylistName, Songs: pl.Songs}); err != nil {
 				return "", err
 			}
 			queued++
 		}
+		cleanupGenreMixes(user.Username, genre, keep)
 	} else {
 		logf(pdk.LogInfo, "user %s: nomarr status %q: %s", user.Username, resp.Status, resp.Message)
 	}

@@ -150,6 +150,14 @@ scrobbles in the window is skipped.
 
 Playlist names come from Nomarr (e.g. "Discover Weekly", "Your Rock Mix").
 
+Genre mixes come and go with what the user plays. The **generate** job deletes
+the user's genre mixes that Nomarr no longer returns, and only ones the plugin
+wrote: names it recorded as genre mixes on an earlier run (in its KV store).
+The first time, before any record exists, it removes owned "Your … Mix"
+playlists created since 2026-12-17 that are not in this run's answer. That was
+added for the switch from one mix per genre tag to one per genre family. Mood
+mixes and every playlist in the current answer are never deleted.
+
 ### Mood mixes
 
 After a user's playlists, each mood in `moods` (all six when unset) becomes
