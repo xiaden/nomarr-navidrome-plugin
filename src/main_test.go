@@ -22,14 +22,41 @@ func cfgMap(m map[string]string) configSource {
 }
 
 var baseConfig = map[string]string{
-	"nomarr_url":     "https://nomarr.example.org/",
-	"nomarr_api_key": "k-secret",
+	"nomarr_url": "https://nomarr.example.org/",
 }
 
+// fakeKV stands in for Navidrome's plugin KV store.
+type fakeKV map[string][]byte
+
+func withKV(t *testing.T, kv fakeKV) {
+	oldGet, oldSet := kvGet, kvSet
+	kvGet = func(k string) ([]byte, bool, error) { v, ok := kv[k]; return v, ok, nil }
+	kvSet = func(k string, v []byte) error { kv[k] = v; return nil }
+	t.Cleanup(func() { kvGet, kvSet = oldGet, oldSet })
+}
+
+// enrolledKV holds credentials from an earlier enrolment.
+func enrolledKV() fakeKV {
+	raw, _ := json.Marshal(storedCredentials{Credential: "k-secret", ClientID: "c1", CodeHash: codeHash("old-code"),
+		BaseURL: "https://nomarr.example.org"})
+	return fakeKV{credentialsKey: raw}
+}
+
+// withConfig installs the settings and an already enrolled KV store.
 func withConfig(t *testing.T, m map[string]string) {
 	old := configFunc
 	configFunc = cfgMap(m)
 	t.Cleanup(func() { configFunc = old })
+	withKV(t, enrolledKV())
+}
+
+func enrolledConfig(t *testing.T) pluginConfig {
+	withConfig(t, baseConfig)
+	cfg, err := loadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
 }
 
 func withSend(t *testing.T, f func(host.HTTPRequest) (*host.HTTPResponse, error)) {
@@ -50,16 +77,14 @@ func jsonResp(status int32, v any) *host.HTTPResponse {
 	return &host.HTTPResponse{StatusCode: status, Body: b, Headers: map[string]string{}}
 }
 
-// REQ config: a URL that is not absolute http(s), a missing key, or half a
-// Cloudflare service token is refused before any request is sent.
+// REQ config: a URL that is not absolute http(s) or that carries credentials
+// is refused before any request is sent; settings hold no secret fields.
 func TestParseConfigRejectsUnsafeSettings(t *testing.T) {
 	cases := map[string]map[string]string{
-		"no url":        {"nomarr_api_key": "k"},
-		"relative url":  {"nomarr_url": "nomarr:8356", "nomarr_api_key": "k"},
-		"ftp url":       {"nomarr_url": "ftp://x", "nomarr_api_key": "k"},
-		"creds in url":  {"nomarr_url": "https://u:p@x", "nomarr_api_key": "k"},
-		"no key":        {"nomarr_url": "https://x"},
-		"half cf token": {"nomarr_url": "https://x", "nomarr_api_key": "k", "cf_access_client_id": "id"},
+		"no url":       {},
+		"relative url": {"nomarr_url": "nomarr:8356"},
+		"ftp url":      {"nomarr_url": "ftp://x"},
+		"creds in url": {"nomarr_url": "https://u:p@x"},
 	}
 	for name, m := range cases {
 		if _, err := parseConfig(cfgMap(m)); err == nil {
@@ -67,22 +92,16 @@ func TestParseConfigRejectsUnsafeSettings(t *testing.T) {
 		}
 	}
 	cfg, err := parseConfig(cfgMap(baseConfig))
-	if err != nil || cfg.BaseURL != "https://nomarr.example.org" || cfg.Backbone != defaultBackbone {
+	if err != nil || cfg.BaseURL != "https://nomarr.example.org" || cfg.Backbone != defaultBackbone || cfg.APIKey != "" {
 		t.Fatalf("valid config: %+v %v", cfg, err)
 	}
 }
 
-// REQ outside-LAN: when a Cloudflare Access service token is configured it is
-// sent with every request, next to Nomarr's bearer key; redirects are not followed.
+// REQ outside-LAN: when enrolment returned a Cloudflare Access service token it
+// is sent with every request, next to the enrolled credential; redirects are not followed.
 func TestRequestsCarryBearerAndAccessToken(t *testing.T) {
-	m := map[string]string{"cf_access_client_id": "cid", "cf_access_client_secret": "csec"}
-	for k, v := range baseConfig {
-		m[k] = v
-	}
-	cfg, err := parseConfig(cfgMap(m))
-	if err != nil {
-		t.Fatal(err)
-	}
+	cfg := enrolledConfig(t)
+	cfg.CFClientID, cfg.CFClientSecret = "cid", "csec"
 	var got host.HTTPRequest
 	withSend(t, func(r host.HTTPRequest) (*host.HTTPResponse, error) {
 		got = r
@@ -101,14 +120,14 @@ func TestRequestsCarryBearerAndAccessToken(t *testing.T) {
 // REQ errors: an Access login redirect and a rejected key are reported by
 // cause, and the key never appears in the error text.
 func TestErrorsNameCauseWithoutLeakingKey(t *testing.T) {
-	cfg, _ := parseConfig(cfgMap(baseConfig))
+	cfg := enrolledConfig(t)
 	cases := []struct {
 		status int32
 		ctype  string
 		want   string
 	}{
 		{302, "", "Cloudflare Access"},
-		{401, "application/json", "API key"},       // Nomarr's own answer
+		{401, "application/json", "enrolment code"}, // Nomarr's own answer
 		{401, "text/html", "Access service token"}, // Access without (valid) service token
 	}
 	for _, c := range cases {
@@ -127,7 +146,7 @@ func TestErrorsNameCauseWithoutLeakingKey(t *testing.T) {
 // REQ retries: transient failures (transport, 502/503/504/429) are retried up to
 // the attempt limit; a 4xx answer is not retried.
 func TestRetriesOnlyTransientFailures(t *testing.T) {
-	cfg, _ := parseConfig(cfgMap(baseConfig))
+	cfg := enrolledConfig(t)
 	calls := 0
 	withSend(t, func(host.HTTPRequest) (*host.HTTPResponse, error) {
 		calls++
@@ -238,8 +257,7 @@ func TestOwnedPlaylistsIgnoresOtherOwners(t *testing.T) {
 // REQ playlists end to end: history -> descriptors -> Nomarr -> user-scoped
 // match -> createPlaylist as that user, updating by id when the user owns one.
 func TestGenerateForUserFlow(t *testing.T) {
-	withConfig(t, baseConfig)
-	cfg, _ := parseConfig(cfgMap(baseConfig))
+	cfg := enrolledConfig(t)
 	oldS, oldSub := scrobblesFunc, subsonicFunc
 	t.Cleanup(func() { scrobblesFunc, subsonicFunc = oldS, oldSub })
 	scrobblesFunc = func(string, host.ScrobbleOptions) ([]host.ScrobbleRef, *host.ScrobbleOptions, error) {
@@ -299,5 +317,72 @@ func TestParseUsers(t *testing.T) {
 	u, err := parseUsers(`[{"username":" ann "},{"username":""},{"username":"ann"},{"username":"bob","max_songs":20}]`)
 	if err != nil || len(u) != 2 || u[0].Username != "ann" || *u[1].MaxSongs != 20 {
 		t.Fatalf("%+v %v", u, err)
+	}
+}
+
+// REQ enrolment: a new code is traded once, without any credential, for a
+// client credential and the Access token; both are kept in KV (never in the
+// settings) and used on later requests. The same code is not spent twice.
+func TestEnrolmentSpendsCodeOnceAndStoresCredentials(t *testing.T) {
+	kv := fakeKV{}
+	withKV(t, kv)
+	old := configFunc
+	configFunc = cfgMap(map[string]string{"nomarr_url": "https://nomarr.example.org", "enrolment_code": "code-1"})
+	t.Cleanup(func() { configFunc = old })
+	var enrolCalls int
+	var enrolReq host.HTTPRequest
+	withSend(t, func(r host.HTTPRequest) (*host.HTTPResponse, error) {
+		if strings.HasSuffix(r.URL, "/api/v1/navidrome/enroll") {
+			enrolCalls++
+			enrolReq = r
+			id, sec := "cid", "csec"
+			return jsonResp(200, enrolResponse{ClientID: "c9", Credential: "nmc1.c9.tok", CFClientID: &id, CFClientSecret: &sec}), nil
+		}
+		return jsonResp(200, map[string]any{}), nil
+	})
+	for i := 0; i < 2; i++ {
+		cfg, err := loadConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.APIKey != "nmc1.c9.tok" || cfg.CFClientID != "cid" || cfg.CFClientSecret != "csec" {
+			t.Fatalf("cfg: %+v", cfg)
+		}
+	}
+	if enrolCalls != 1 {
+		t.Fatalf("code spent %d times", enrolCalls)
+	}
+	var body enrolRequest
+	_ = json.Unmarshal(enrolReq.Body, &body)
+	if body.Code != "code-1" || enrolReq.Headers["Authorization"] != "" || enrolReq.Headers["CF-Access-Client-Id"] != "" {
+		t.Fatalf("enrol request: %+v", enrolReq)
+	}
+	var stored storedCredentials
+	if err := json.Unmarshal(kv[credentialsKey], &stored); err != nil || stored.Credential != "nmc1.c9.tok" ||
+		strings.Contains(string(kv[credentialsKey]), "code-1") {
+		t.Fatalf("stored: %s", kv[credentialsKey])
+	}
+}
+
+// REQ enrolment: a refused code keeps the earlier credentials in use; with no
+// earlier credentials the plugin reports that it is not enrolled.
+func TestRefusedEnrolment(t *testing.T) {
+	withSend(t, func(host.HTTPRequest) (*host.HTTPResponse, error) {
+		return &host.HTTPResponse{StatusCode: 403, Body: []byte(`{"detail":"invalid"}`),
+			Headers: map[string]string{"Content-Type": "application/json"}}, nil
+	})
+	settings := map[string]string{"nomarr_url": "https://nomarr.example.org", "enrolment_code": "spent"}
+	withConfig(t, settings)
+	cfg, err := loadConfig()
+	if err != nil || cfg.APIKey != "k-secret" {
+		t.Fatalf("earlier credentials dropped: %+v %v", cfg, err)
+	}
+	withKV(t, fakeKV{})
+	if _, err := loadConfig(); err == nil || !strings.Contains(err.Error(), "refused") {
+		t.Fatalf("refused code: %v", err)
+	}
+	configFunc = cfgMap(baseConfig)
+	if _, err := loadConfig(); err == nil || !strings.Contains(err.Error(), "not enrolled") {
+		t.Fatalf("no credentials: %v", err)
 	}
 }
