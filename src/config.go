@@ -16,12 +16,15 @@ const (
 	playlistScheduleID = "nomarr-playlist-gen"
 )
 
-// pluginConfig is the validated plugin configuration. The API key and the
-// Cloudflare Access secret are never logged.
+// pluginConfig is the validated plugin configuration plus the credentials from
+// enrolment. Navidrome shows plugin settings to every admin, so the settings
+// hold no secret: APIKey and the CF fields come from the plugin's KV store
+// (see enrol.go) and are never logged.
 type pluginConfig struct {
 	BaseURL        string // no trailing slash
-	APIKey         string
+	EnrolmentCode  string // one-time code from Nomarr; spent on first use
 	Backbone       string
+	APIKey         string // the client credential issued at enrolment
 	CFClientID     string
 	CFClientSecret string
 }
@@ -60,13 +63,11 @@ func get(src configSource, key string) string {
 	return strings.TrimSpace(v)
 }
 
-// parseConfig validates the connection settings.
+// parseConfig validates the connection settings (no credentials yet).
 func parseConfig(src configSource) (pluginConfig, error) {
 	cfg := pluginConfig{
-		APIKey:         get(src, "nomarr_api_key"),
-		Backbone:       get(src, "backbone_id"),
-		CFClientID:     get(src, "cf_access_client_id"),
-		CFClientSecret: get(src, "cf_access_client_secret"),
+		EnrolmentCode: get(src, "enrolment_code"),
+		Backbone:      get(src, "backbone_id"),
 	}
 	raw := get(src, "nomarr_url")
 	if raw == "" {
@@ -80,12 +81,6 @@ func parseConfig(src configSource) (pluginConfig, error) {
 		return cfg, errors.New("nomarr_url must not carry credentials, a query or a fragment")
 	}
 	cfg.BaseURL = strings.TrimRight(u.String(), "/")
-	if cfg.APIKey == "" {
-		return cfg, errors.New("nomarr_api_key is not configured")
-	}
-	if (cfg.CFClientID == "") != (cfg.CFClientSecret == "") {
-		return cfg, errors.New("cf_access_client_id and cf_access_client_secret must be set together")
-	}
 	if cfg.Backbone == "" {
 		cfg.Backbone = defaultBackbone
 	}
@@ -95,7 +90,15 @@ func parseConfig(src configSource) (pluginConfig, error) {
 // configFunc reads plugin config; tests swap it.
 var configFunc configSource = getConfig
 
-func loadConfig() (pluginConfig, error) { return parseConfig(configFunc) }
+// loadConfig reads the settings and attaches the enrolled credentials,
+// enrolling first when a new code has been entered.
+func loadConfig() (pluginConfig, error) {
+	cfg, err := parseConfig(configFunc)
+	if err != nil {
+		return cfg, err
+	}
+	return withCredentials(cfg)
+}
 
 // parseUsers reads the "users" array, dropping blank and duplicate usernames.
 func parseUsers(raw string) ([]userConfig, error) {

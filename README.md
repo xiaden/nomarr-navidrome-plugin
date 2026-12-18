@@ -18,7 +18,7 @@ different machines, and Navidrome can be a hosted instance outside the LAN.
   scrobble-history host services. It is built against the 0.64.2 PDK and tested
   on 0.64.2 and 0.65.0. Scrobble history (`EnableScrobbleHistory`, on by
   default) is required for personal playlists.
-- A Nomarr API key: the Nomarr web UI, **Settings → API Keys**.
+- A one-time enrolment code from Nomarr (see [Enrolment](#enrolment)).
 - For building: Go 1.25 (the Makefile pins `GOTOOLCHAIN=go1.25.5`), `make`,
   `jq`, `zip`.
 
@@ -63,20 +63,42 @@ then `navidrome plugin enable nomarr`. `navidrome plugin validate file.ndp` chec
 | Setting | Required | Meaning |
 | --- | --- | --- |
 | `nomarr_url` | yes | Base URL of Nomarr, e.g. `http://nomarr:8356` or `https://nomarr.example.org`. Its host must be in the build's `NOMARR_HOSTS`. |
-| `nomarr_api_key` | yes | Nomarr API key, sent as `Authorization: Bearer`. |
-| `cf_access_client_id`, `cf_access_client_secret` | no | Cloudflare Access service token, for when Nomarr sits behind Access. Sent as `CF-Access-Client-Id` / `CF-Access-Client-Secret`. Set both or neither. |
+| `enrolment_code` | first start | One-time code from Nomarr. Spent once; see below. |
 | `backbone_id` | no | Embedding backbone for Instant Mix (default `effnet`). |
 | `pp_enabled` | no | Turn scheduled personal playlists on. |
 | `pp_schedule_cron` | no | When to generate them (default `0 3 * * *`). |
 | `users` | for playlists | Users to generate playlists for (see below). |
 
+The settings hold no secret: Navidrome returns plugin settings verbatim to
+every admin (`GET /api/plugin`), so a key stored there is readable by anyone
+with admin rights.
+
+### Enrolment
+
+1. In Nomarr, create a code (valid 15 minutes, single use). From the web API,
+   logged in: `POST /api/web/api-key/navidrome-enrolment-code`.
+2. Put it in `enrolment_code` and save (or enable) the plugin.
+3. On start the plugin trades the code at `POST /api/v1/navidrome/enroll` for
+   its own client credential and, if Nomarr has one configured
+   (`NOMARR_NAVIDROME_CF_ACCESS_FILE`), a Cloudflare Access service token. It
+   keeps both in its KV store, which no Navidrome API exposes, and logs
+   `enrolled with Nomarr as client …`.
+4. The spent code may stay in the settings: it is only traded again if it
+   changes. A refused code leaves earlier credentials in use.
+
+Nomarr lists clients at `GET /api/web/api-key/navidrome-clients` and revokes
+one with `DELETE /api/web/api-key/navidrome-clients/{id}`. After a revoke, enter
+a new code. Nomarr's own API key still works on the plugin endpoints but is no
+longer needed by the plugin.
+
 ### Reaching Nomarr from outside the LAN
 
-The plugin sends Nomarr's bearer key with every request and never follows
-redirects. A Cloudflare Access login redirect is therefore reported as one
-("redirected, most likely to a Cloudflare Access login") and not mistaken for
-an answer. With a service token configured, Access lets the request through and
-Nomarr still checks the key. Use `https://` for any URL that leaves the LAN.
+The plugin never follows redirects, so a Cloudflare Access login redirect is
+reported as one ("redirected, most likely to a Cloudflare Access login") and
+not mistaken for an answer. Behind Access, `/api/v1/navidrome/enroll` needs a
+bypass (it is called before the plugin has the service token); every other
+path stays behind the token, and Nomarr still checks the credential. Use
+`https://` for any URL that leaves the LAN.
 
 ## Instant Mix
 
@@ -134,8 +156,10 @@ for more detail.
 | Log says | Cause |
 | --- | --- |
 | `host "…" is not allowed` / `dial to private/loopback address … blocked` | `nomarr_url`'s host is not in the build's `NOMARR_HOSTS`, or the LAN build lacks the network's CIDR. Rebuild. |
-| `redirected, most likely to a Cloudflare Access login` | Nomarr is behind Access and the service token is missing or wrong. |
-| `Nomarr rejected the API key` | Wrong `nomarr_api_key`. |
+| `redirected, most likely to a Cloudflare Access login` | Nomarr is behind Access and the service token is missing or wrong; on enrolment, `/enroll` has no Access bypass. |
+| `enrolment refused` | The code is unknown, used or expired. Create a new one. |
+| `not enrolled` | No credentials stored yet: enter an enrolment code. |
+| `Nomarr rejected the credential` | The client was revoked in Nomarr. Enter a new code. |
 | `matcher: no libraries configured for this plugin` | Grant the plugin library access. |
 | `user … is not authorized for this plugin` | Grant the plugin that user. |
 | `no play history in the last year` | No scrobbles for that user, or scrobble history is off. |

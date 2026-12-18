@@ -11,9 +11,10 @@ import (
 
 // apiError is a non-2xx answer from Nomarr (or from whatever sits in front of it).
 type apiError struct {
-	Status int32
-	Hint   string
-	Body   string
+	Status         int32
+	Hint           string
+	Body           string
+	fromCloudflare bool
 }
 
 func (e *apiError) Error() string {
@@ -37,8 +38,10 @@ func requestHeaders(cfg pluginConfig) map[string]string {
 	h := map[string]string{
 		"Content-Type":  "application/json",
 		"Accept":        "application/json",
-		"Authorization": "Bearer " + cfg.APIKey,
 		"User-Agent":    "nomarr-navidrome-plugin/" + pluginVersion,
+	}
+	if cfg.APIKey != "" {
+		h["Authorization"] = "Bearer " + cfg.APIKey
 	}
 	if cfg.CFClientID != "" {
 		h["CF-Access-Client-Id"] = cfg.CFClientID
@@ -69,8 +72,9 @@ func classify(resp *host.HTTPResponse) error {
 		// Nomarr answers in JSON; an HTML 401/403 comes from Cloudflare.
 		e.Hint = "blocked at Cloudflare Access or WAF: check the Access service token"
 		e.Body = truncate(resp.Body, 80)
-	case resp.StatusCode == 401:
-		e.Hint = "Nomarr rejected the API key"
+		e.fromCloudflare = true
+	case resp.StatusCode == 401 || resp.StatusCode == 403:
+		e.Hint = "Nomarr rejected the credential: it may have been revoked; enter a new enrolment code"
 	case resp.StatusCode == 404:
 		e.Hint = "not found: wrong nomarr_url, or the seed track is not in Nomarr"
 	case resp.StatusCode == 422:

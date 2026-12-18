@@ -16,7 +16,7 @@ import (
 	"github.com/navidrome/navidrome/plugins/pdk/go/scheduler"
 )
 
-const pluginVersion = "0.4.1"
+const pluginVersion = "0.5.0"
 
 type nomarrPlugin struct{}
 
@@ -29,6 +29,10 @@ func init() {
 
 // OnInit (re)registers the playlist schedule from the current config.
 func (p *nomarrPlugin) OnInit() error {
+	// Spend a newly entered enrolment code now rather than on the first request.
+	if _, err := loadConfig(); err != nil {
+		logf(pdk.LogWarn, "%v", err)
+	}
 	_ = host.SchedulerCancelSchedule(playlistScheduleID)
 	enabled, _ := configFunc("pp_enabled")
 	if enabled != "true" {
