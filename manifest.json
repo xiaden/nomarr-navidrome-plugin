@@ -1,12 +1,12 @@
 {
   "name": "nomarr",
   "author": "Nomarr",
-  "version": "0.5.0",
-  "description": "Nomarr audio-similarity Instant Mix and scheduled personal playlists",
+  "version": "0.6.0",
+  "description": "Nomarr audio-similarity Instant Mix, scheduled personal playlists and mood mixes",
   "website": "https://github.com/xiaden/nomarr",
   "permissions": {
     "http": {
-      "reason": "Call the Nomarr API (enroll, similar-track, playlist/generate). Hosts are pinned at build time: make package NOMARR_HOSTS=...",
+      "reason": "Call the Nomarr API (enroll, similar-track, playlist/generate, mood-mix). Hosts are pinned at build time: make package NOMARR_HOSTS=...",
       "requiredHosts": [
         "@NOMARR_HOSTS@"
       ]
@@ -118,6 +118,23 @@
                 "minimum": 1,
                 "maximum": 25,
                 "default": 5
+              },
+              "moods": {
+                "type": "array",
+                "title": "Mood Mixes",
+                "description": "One playlist per mood (\"Happy Mix\", ...), refreshed on each run from this user's most played tracks. Leave unset for all six; an empty list turns mood mixes off.",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "happy",
+                    "sad",
+                    "aggressive",
+                    "relaxed",
+                    "party",
+                    "danceable"
+                  ]
+                },
+                "uniqueItems": true
               }
             },
             "required": [
@@ -168,6 +185,10 @@
                 {
                   "type": "Control",
                   "scope": "#/properties/enabled_types"
+                },
+                {
+                  "type": "Control",
+                  "scope": "#/properties/moods"
                 },
                 {
                   "type": "Control",

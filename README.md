@@ -6,7 +6,7 @@ A Navidrome WASM plugin that connects Navidrome to Nomarr's audio embeddings:
   supplies the tracks.
 - **Personal playlists**: on a schedule, each configured user's play history
   goes to Nomarr, and the playlists it returns are written to that user's
-  account.
+  account, along with one mood mix per mood.
 
 Tracks cross between the two as title/artist/album/duration descriptors, so
 Nomarr and Navidrome only need to hold the same songs. They can run on
@@ -145,8 +145,23 @@ scrobbles in the window is skipped.
 | `max_songs` | Nomarr's config (50) | Most tracks per playlist. |
 | `min_songs` | Nomarr's config (10) | Nomarr skips playlists with fewer tracks. |
 | `max_genre_playlists` | Nomarr's config (5) | 1-25. |
+| `moods` | all six | Mood mixes to write: any of `happy`, `sad`, `aggressive`, `relaxed`, `party`, `danceable`. `[]` turns them off. |
 
 Playlist names come from Nomarr (e.g. "Discover Weekly", "Your Rock Mix").
+
+### Mood mixes
+
+After a user's playlists, each mood in `moods` (all six when unset) becomes
+the user's playlist "Happy Mix", "Sad Mix", "Aggressive Mix", "Relaxed Mix",
+"Party Mix" or "Danceable Mix". Navidrome gives plugins no UI of their own, so
+playlists are how mood mixes reach the player.
+
+1. The seed is one of the user's 10 most played tracks, a different one each
+   day. If Nomarr does not know it (404), the next most played is tried, up to 5.
+2. `POST /api/v1/navidrome/mood-mix` returns songs carrying that mood, ranked
+   by how close their kind of the mood is to the seed's (60 s timeout, 2 attempts).
+3. The songs are matched and written like the other playlists. `max_songs`
+   sets the length (default 50, at most 100).
 
 ## Troubleshooting
 
