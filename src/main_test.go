@@ -7,6 +7,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"strings"
 	"testing"
@@ -226,11 +227,17 @@ func TestCollectPlaysAggregatesPages(t *testing.T) {
 		}
 		return []host.ScrobbleRef{{MediaFileID: "a", SubmissionTime: 20}, {MediaFileID: "c", SubmissionTime: 5}}, nil, nil
 	}
+	oldNow := nowFunc
+	t.Cleanup(func() { nowFunc = oldNow })
+	// Only plays at or after 15 fall inside the mood window.
+	nowFunc = func() time.Time { return time.Unix(15, 0).Add(moodRecentWindow) }
 	got, err := collectPlays("ann", time.Unix(0, 0))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 3 || got[0] != (playStat{"a", 2, 20}) || got[1].ID != "b" || got[2].ID != "c" {
+	a := got[0]
+	if len(got) != 3 || a.ID != "a" || a.Count != 2 || a.Last != 20 || len(a.Recent) != 1 || a.Recent[0] != 20 ||
+		got[1].ID != "b" || len(got[1].Recent) != 1 || got[2].ID != "c" || got[2].Recent != nil {
 		t.Fatalf("%+v", got)
 	}
 }
@@ -424,31 +431,32 @@ func TestRefusedEnrolment(t *testing.T) {
 }
 
 // REQ mood mixes: generate queues one mood job per configured mood; each
-// becomes the user's "<Mood> Mix" playlist. The seed comes from their most
-// played, and a seed Nomarr does not know (404) moves on to the next one.
+// becomes the user's "<Mood> Mix" playlist. The request carries the play
+// history (recent play times plus year counts), not a seed; Nomarr picks the
+// seed. A 404 (nothing played carries the mood) leaves the playlist alone.
 // Unset moods mean all six, an empty list none.
-func TestMoodMixesWritePlaylistPerMood(t *testing.T) {
+func TestMoodMixesSeedFromHistory(t *testing.T) {
 	enrolledConfig(t)
-	plays := []trackPlay{{Track: songDescriptor{Title: "Unknown", Artist: "A"}}, {Track: songDescriptor{Title: "Known", Artist: "A"}}}
-	var seeds []string
+	history := []historyEntry{{Track: songDescriptor{Title: "Played", Artist: "A"}, PlayTimes: []int64{100, 90}, Playcount: 7}}
+	var reqs []moodRequest
 	withSend(t, func(r host.HTTPRequest) (*host.HTTPResponse, error) {
 		if strings.HasSuffix(r.URL, "/playlist/generate") {
 			return jsonResp(200, generateResponse{Status: "ok"}), nil
 		}
 		var req moodRequest
 		_ = json.Unmarshal(r.Body, &req)
-		seeds = append(seeds, req.Mood+":"+req.Seed.Title)
-		if req.Seed.Title == "Unknown" {
-			return &host.HTTPResponse{StatusCode: 404, Body: []byte(`{"detail":"seed"}`), Headers: map[string]string{"Content-Type": "application/json"}}, nil
+		reqs = append(reqs, req)
+		if req.Mood == "sad" {
+			return &host.HTTPResponse{StatusCode: 404, Body: []byte(`{"detail":"no qualifying plays"}`), Headers: map[string]string{"Content-Type": "application/json"}}, nil
 		}
-		return jsonResp(200, similarResponse{Songs: []songDescriptor{{Title: "M1", Artist: "B"}}}), nil
+		return jsonResp(200, moodResponse{Songs: []songDescriptor{{Title: "M1", Artist: "B"}}}), nil
 	})
 	withMatch(t, func(refs []types.SongRef, o host.MatchOptions) ([]*types.Track, error) {
 		return []*types.Track{{ID: "m1"}}, nil
 	})
 	old, oldNow := subsonicFunc, nowFunc
 	t.Cleanup(func() { subsonicFunc, nowFunc = old, oldNow })
-	nowFunc = func() time.Time { return time.Unix(0, 0) } // day 0: start at the most played
+	nowFunc = func() time.Time { return time.Unix(1000, 0) }
 	var names []string
 	subsonicFunc = func(uri string) (string, error) {
 		u, _ := url.Parse(uri)
@@ -458,20 +466,44 @@ func TestMoodMixesWritePlaylistPerMood(t *testing.T) {
 		return `{"subsonic-response":{"status":"ok"}}`, nil
 	}
 	q := fakeQueue(t)
-	if err := enqueue(job{Kind: "generate", User: userConfig{Username: "ann", Moods: []string{"happy", "Sad", "bogus"}}, Plays: plays}); err != nil {
+	if err := enqueue(job{Kind: "generate", User: userConfig{Username: "ann", Moods: []string{"happy", "Sad", "bogus"}}, History: history}); err != nil {
 		t.Fatal(err)
 	}
 	if kinds := strings.Join(drain(t, q), ","); kinds != "generate,mood,mood" {
 		t.Fatalf("jobs: %s", kinds)
 	}
-	if strings.Join(names, ",") != "Happy Mix,Sad Mix" {
-		t.Fatalf("names %v", names)
+	if strings.Join(names, ",") != "Happy Mix" {
+		t.Fatalf("names %v (a 404 must not write)", names)
 	}
-	if strings.Join(seeds, ",") != "happy:Unknown,happy:Known,sad:Unknown,sad:Known" {
-		t.Fatalf("seeds %v", seeds)
+	r := reqs[0]
+	if len(reqs) != 2 || r.Seed != nil || r.Now != 1000 || r.Count != defaultMoodSongs || len(r.History) != 1 ||
+		r.History[0].Playcount != 7 || len(r.History[0].PlayTimes) != 2 {
+		t.Fatalf("requests %+v", reqs)
 	}
 	if len(userMoods(userConfig{})) != 6 || len(userMoods(userConfig{Moods: []string{}})) != 0 {
 		t.Fatal("unset moods must mean all, empty none")
+	}
+}
+
+// REQ mood history: every recently played track is sent, even outside the
+// year's top 200, alongside the top tracks (with no recent plays) for the
+// fallback; tracks no longer in the library are left out.
+func TestMoodHistoryCoversRecentAndTop(t *testing.T) {
+	stats := make([]playStat, maxTopPlays+2)
+	described := map[string]songDescriptor{}
+	for i := range stats {
+		id := fmt.Sprintf("t%d", i)
+		stats[i] = playStat{ID: id, Count: 1000 - i}
+		described[id] = songDescriptor{Title: id, Artist: "A"}
+	}
+	stats[maxTopPlays].Recent = []int64{5} // recent, outside the top 200
+	delete(described, "t1")                // deleted since played
+	h := moodHistory(stats, described)
+	if len(h) != maxTopPlays || h[len(h)-1].Track.Title != fmt.Sprintf("t%d", maxTopPlays) || h[0].PlayTimes == nil {
+		t.Fatalf("%d entries, last %+v", len(h), h[len(h)-1])
+	}
+	if len(topPlays(stats, described)) != maxTopPlays-1 {
+		t.Fatal("topPlays must stop at the top 200 and skip deleted tracks")
 	}
 }
 
@@ -488,18 +520,5 @@ func TestJobFailuresRetryOrDrop(t *testing.T) {
 	}
 	if res, err := runJob([]byte("{")); err != nil || res != "dropped" {
 		t.Fatalf("bad payload: %q %v", res, err)
-	}
-}
-
-// REQ mood seeds rotate daily through the user's ten most played.
-func TestSeedOrderRotates(t *testing.T) {
-	if got := seedOrder(20, 8); len(got) != 5 || got[0] != 8 || got[2] != 0 {
-		t.Fatalf("%v", got)
-	}
-	if got := seedOrder(2, 3); len(got) != 2 || got[0] != 1 || got[1] != 0 {
-		t.Fatalf("%v", got)
-	}
-	if seedOrder(0, 1) != nil {
-		t.Fatal("no plays")
 	}
 }
