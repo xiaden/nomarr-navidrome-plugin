@@ -14,8 +14,10 @@ import (
 )
 
 const (
-	generateTimeout  = 120 * time.Second
-	generateAttempts = 3
+	// Navidrome stops any plugin call after 30 s, so each queued task keeps
+	// its HTTP calls well under that and leaves retries to the queue.
+	generateTimeout  = 25 * time.Second
+	generateAttempts = 1
 	historyWindow    = 365 * 24 * time.Hour
 	maxScrobbles     = 50000 // per user per run
 	maxTopPlays      = 200   // Nomarr's pp_top_n default
@@ -217,53 +219,6 @@ func writePlaylist(username, name string, ids []string, existing map[string]stri
 	return action, nil
 }
 
-func generateForUser(cfg pluginConfig, user userConfig) error {
-	stats, err := collectPlays(user.Username, nowFunc().Add(-historyWindow))
-	if err != nil {
-		return err
-	}
-	plays, err := topPlays(stats)
-	if err != nil {
-		return err
-	}
-	if len(plays) == 0 {
-		logf(pdk.LogInfo, "user %s: no play history in the last year, skipping", user.Username)
-		return nil
-	}
-
-	var resp generateResponse
-	err = postJSON(cfg, "/api/v1/navidrome/playlist/generate", generateRequest{
-		UserID:            user.Username,
-		TopPlays:          plays,
-		EnabledTypes:      user.EnabledTypes,
-		MaxSongs:          user.MaxSongs,
-		MinSongs:          user.MinSongs,
-		MaxGenrePlaylists: user.MaxGenrePlaylists,
-	}, &resp, generateTimeout, generateAttempts)
-	if err != nil {
-		return err
-	}
-	existing, err := ownedPlaylists(user.Username)
-	if err != nil {
-		return fmt.Errorf("listing playlists: %w", err)
-	}
-	var tally writeTally
-	if resp.Status == "ok" {
-		for _, pl := range resp.Playlists {
-			tally.add(writeDescriptors(user.Username, pl.PlaylistName, pl.Songs, existing))
-		}
-	} else {
-		logf(pdk.LogInfo, "user %s: nomarr status %q: %s", user.Username, resp.Status, resp.Message)
-	}
-	moodMixes(cfg, user, plays, existing, &tally)
-	logf(pdk.LogInfo, "user %s: %d playlists written, %d skipped, %d failed (from %d plays)",
-		user.Username, tally.written, tally.skipped, tally.failed, len(plays))
-	if tally.failed > 0 {
-		return fmt.Errorf("%d playlists failed", tally.failed)
-	}
-	return nil
-}
-
 type writeResult int
 
 const (
@@ -271,19 +226,6 @@ const (
 	resultSkipped
 	resultFailed
 )
-
-type writeTally struct{ written, skipped, failed int }
-
-func (t *writeTally) add(r writeResult) {
-	switch r {
-	case resultWritten:
-		t.written++
-	case resultSkipped:
-		t.skipped++
-	default:
-		t.failed++
-	}
-}
 
 // writeDescriptors matches Nomarr's descriptors against the library as the
 // user and writes them as the user's playlist called name.
@@ -315,35 +257,4 @@ func writeDescriptors(username, name string, songs []songDescriptor, existing ma
 	}
 	logf(pdk.LogInfo, "user %s: %s playlist %q with %d tracks (%d not in library)", username, action, name, len(ids), unmatched)
 	return resultWritten
-}
-
-// generateAllPlaylists runs playlist generation for every configured user.
-// One user's failure does not stop the others.
-func generateAllPlaylists() error {
-	cfg, err := loadConfig()
-	if err != nil {
-		logf(pdk.LogError, "playlist generation skipped: %v", err)
-		return err
-	}
-	raw, _ := configFunc("users")
-	users, err := parseUsers(raw)
-	if err != nil {
-		logf(pdk.LogError, "playlist generation skipped: %v", err)
-		return err
-	}
-	if len(users) == 0 {
-		logf(pdk.LogWarn, "playlist generation is on but no users are configured")
-		return nil
-	}
-	failedUsers := 0
-	for _, u := range users {
-		if err := generateForUser(cfg, u); err != nil {
-			failedUsers++
-			logf(pdk.LogError, "user %s: playlist generation failed: %v", u.Username, err)
-		}
-	}
-	if failedUsers > 0 {
-		return fmt.Errorf("playlist generation failed for %d of %d users", failedUsers, len(users))
-	}
-	return nil
 }

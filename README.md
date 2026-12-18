@@ -114,19 +114,20 @@ path stays behind the token, and Nomarr still checks the credential. Use
 
 ## Personal playlists
 
-For each user in `users`, on every schedule run:
+Navidrome stops any plugin call after 30 seconds, so the scheduled run only
+queues work. A task queue (one job at a time, two retries a minute apart)
+then runs one small job per step for each user in `users`:
 
-1. Count the user's scrobbles from the last 365 days (at most 50,000 per run)
-   and keep the 200 most played tracks.
-2. Describe them through the matcher and send them as `top_plays` to
-   `POST /api/v1/navidrome/playlist/generate`. Nomarr resolves each descriptor
-   to its own track and drops the ones it cannot place. The call uses a 120 s
-   timeout and up to 3 attempts on network errors and 429/502/503/504.
-3. Match each returned playlist against the library as that user, so only
-   tracks they can see are used.
-4. Write it with Subsonic `createPlaylist` as that user. A playlist the user
-   already owns with the same name has its tracks replaced; another user's
-   playlist with that name is never touched.
+1. **plays**: count the user's scrobbles from the last 365 days (at most
+   50,000) and describe the 200 most played tracks through the matcher.
+2. **generate**: send them as `top_plays` to
+   `POST /api/v1/navidrome/playlist/generate` (25 s timeout). Nomarr resolves
+   each descriptor to its own track and drops the ones it cannot place. One
+   **write** job is queued per returned playlist, and one **mood** job per mood.
+3. **write**: match the playlist against the library as that user, so only
+   tracks they can see are used, and write it with Subsonic `createPlaylist` as
+   that user. A playlist the user already owns with the same name has its tracks
+   replaced; another user's playlist with that name is never touched.
 
 One user's failure is logged and does not stop the others. A user without
 scrobbles in the window is skipped.
@@ -158,8 +159,9 @@ playlists are how mood mixes reach the player.
 
 1. The seed is one of the user's 10 most played tracks, a different one each
    day. If Nomarr does not know it (404), the next most played is tried, up to 5.
+   Each mood is its own queued job.
 2. `POST /api/v1/navidrome/mood-mix` returns songs carrying that mood, ranked
-   by how close their kind of the mood is to the seed's (60 s timeout, 2 attempts).
+   by how close their kind of the mood is to the seed's (12 s per seed, 15 s in all).
 3. The songs are matched and written like the other playlists. `max_songs`
    sets the length (default 50, at most 100).
 
