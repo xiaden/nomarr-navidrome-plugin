@@ -254,10 +254,42 @@ func TestOwnedPlaylistsIgnoresOtherOwners(t *testing.T) {
 	}
 }
 
+// fakeQueue records enqueued jobs so a test can run them in order.
+func fakeQueue(t *testing.T) *[][]byte {
+	var q [][]byte
+	old := enqueueFunc
+	enqueueFunc = func(name string, payload []byte) (string, error) {
+		if name != playlistQueue {
+			t.Fatalf("queue %q", name)
+		}
+		q = append(q, payload)
+		return "t", nil
+	}
+	t.Cleanup(func() { enqueueFunc = old })
+	return &q
+}
+
+// drain runs queued jobs until none are left, returning the job kinds run.
+func drain(t *testing.T, q *[][]byte) []string {
+	var kinds []string
+	for len(*q) > 0 {
+		next := (*q)[0]
+		*q = (*q)[1:]
+		var j job
+		_ = json.Unmarshal(next, &j)
+		kinds = append(kinds, j.Kind)
+		if _, err := runJob(next); err != nil {
+			t.Fatalf("%s job: %v", j.Kind, err)
+		}
+	}
+	return kinds
+}
+
 // REQ playlists end to end: history -> descriptors -> Nomarr -> user-scoped
 // match -> createPlaylist as that user, updating by id when the user owns one.
+// REQ 30 s limit: the run is split into queued jobs, one bounded step each.
 func TestGenerateForUserFlow(t *testing.T) {
-	cfg := enrolledConfig(t)
+	enrolledConfig(t)
 	oldS, oldSub := scrobblesFunc, subsonicFunc
 	t.Cleanup(func() { scrobblesFunc, subsonicFunc = oldS, oldSub })
 	scrobblesFunc = func(string, host.ScrobbleOptions) ([]host.ScrobbleRef, *host.ScrobbleOptions, error) {
@@ -287,15 +319,19 @@ func TestGenerateForUserFlow(t *testing.T) {
 		}
 		return `{"subsonic-response":{"status":"ok"}}`, nil
 	}
-	if err := generateForUser(cfg, userConfig{Username: "ann", Moods: []string{}}); err != nil {
+	q := fakeQueue(t)
+	if err := enqueue(job{Kind: "plays", User: userConfig{Username: "ann", Moods: []string{}}}); err != nil {
 		t.Fatal(err)
+	}
+	if kinds := strings.Join(drain(t, q), ","); kinds != "plays,generate,write" {
+		t.Fatalf("jobs: %s", kinds)
 	}
 	if len(gen.TopPlays) != 1 || gen.TopPlays[0].Playcount != 2 || gen.TopPlays[0].Track.Title != "Played" || *gen.TopPlays[0].LastPlayed != 200 {
 		t.Fatalf("top_plays: %+v", gen.TopPlays)
 	}
 	create, _ := url.Parse(calls[len(calls)-1])
-	q := create.Query()
-	if create.Path != "createPlaylist" || q.Get("playlistId") != "9" || q.Get("u") != "ann" || len(q["songId"]) != 1 || q.Get("songId") != "n1" {
+	cq := create.Query()
+	if create.Path != "createPlaylist" || cq.Get("playlistId") != "9" || cq.Get("u") != "ann" || len(cq["songId"]) != 1 || cq.Get("songId") != "n1" {
 		t.Fatalf("createPlaylist: %s", calls[len(calls)-1])
 	}
 }
@@ -387,14 +423,18 @@ func TestRefusedEnrolment(t *testing.T) {
 	}
 }
 
-// REQ mood mixes: each configured mood becomes the user's "<Mood> Mix"
-// playlist; the seed comes from their most played, and a seed Nomarr does not
-// know (404) moves on to the next one. Unset moods mean all six.
+// REQ mood mixes: generate queues one mood job per configured mood; each
+// becomes the user's "<Mood> Mix" playlist. The seed comes from their most
+// played, and a seed Nomarr does not know (404) moves on to the next one.
+// Unset moods mean all six, an empty list none.
 func TestMoodMixesWritePlaylistPerMood(t *testing.T) {
-	cfg := enrolledConfig(t)
+	enrolledConfig(t)
 	plays := []trackPlay{{Track: songDescriptor{Title: "Unknown", Artist: "A"}}, {Track: songDescriptor{Title: "Known", Artist: "A"}}}
 	var seeds []string
 	withSend(t, func(r host.HTTPRequest) (*host.HTTPResponse, error) {
+		if strings.HasSuffix(r.URL, "/playlist/generate") {
+			return jsonResp(200, generateResponse{Status: "ok"}), nil
+		}
 		var req moodRequest
 		_ = json.Unmarshal(r.Body, &req)
 		seeds = append(seeds, req.Mood+":"+req.Seed.Title)
@@ -412,19 +452,42 @@ func TestMoodMixesWritePlaylistPerMood(t *testing.T) {
 	var names []string
 	subsonicFunc = func(uri string) (string, error) {
 		u, _ := url.Parse(uri)
-		names = append(names, u.Query().Get("name"))
+		if u.Path == "createPlaylist" {
+			names = append(names, u.Query().Get("name"))
+		}
 		return `{"subsonic-response":{"status":"ok"}}`, nil
 	}
-	var tally writeTally
-	moodMixes(cfg, userConfig{Username: "ann", Moods: []string{"happy", "Sad", "bogus"}}, plays, map[string]string{}, &tally)
-	if tally.written != 2 || strings.Join(names, ",") != "Happy Mix,Sad Mix" {
-		t.Fatalf("tally %+v names %v", tally, names)
+	q := fakeQueue(t)
+	if err := enqueue(job{Kind: "generate", User: userConfig{Username: "ann", Moods: []string{"happy", "Sad", "bogus"}}, Plays: plays}); err != nil {
+		t.Fatal(err)
+	}
+	if kinds := strings.Join(drain(t, q), ","); kinds != "generate,mood,mood" {
+		t.Fatalf("jobs: %s", kinds)
+	}
+	if strings.Join(names, ",") != "Happy Mix,Sad Mix" {
+		t.Fatalf("names %v", names)
 	}
 	if strings.Join(seeds, ",") != "happy:Unknown,happy:Known,sad:Unknown,sad:Known" {
 		t.Fatalf("seeds %v", seeds)
 	}
 	if len(userMoods(userConfig{})) != 6 || len(userMoods(userConfig{Moods: []string{}})) != 0 {
 		t.Fatal("unset moods must mean all, empty none")
+	}
+}
+
+// REQ jobs: a failed write is returned as an error so the queue retries it;
+// an unreadable job is dropped instead of retried forever.
+func TestJobFailuresRetryOrDrop(t *testing.T) {
+	enrolledConfig(t)
+	old := subsonicFunc
+	t.Cleanup(func() { subsonicFunc = old })
+	subsonicFunc = func(string) (string, error) { return "", errors.New("navidrome busy") }
+	raw, _ := json.Marshal(job{Kind: "write", User: userConfig{Username: "ann"}, Name: "X", Songs: []songDescriptor{{Title: "a", Artist: "b"}}})
+	if _, err := runJob(raw); err == nil {
+		t.Fatal("failed write not retried")
+	}
+	if res, err := runJob([]byte("{")); err != nil || res != "dropped" {
+		t.Fatalf("bad payload: %q %v", res, err)
 	}
 }
 

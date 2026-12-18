@@ -1,7 +1,7 @@
 {
   "name": "nomarr",
   "author": "Nomarr",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Nomarr audio-similarity Instant Mix, scheduled personal playlists and mood mixes",
   "website": "https://github.com/xiaden/nomarr",
   "permissions": {
@@ -32,6 +32,10 @@
     "kvstore": {
       "reason": "Keep the credential from enrolment out of the plugin settings, which every Navidrome admin can read",
       "maxSize": "64KB"
+    },
+    "taskqueue": {
+      "reason": "Run the nightly playlists and mood mixes as small queued jobs: Navidrome stops any single plugin call after 30 seconds",
+      "maxConcurrency": 1
     }
   },
   "config": {

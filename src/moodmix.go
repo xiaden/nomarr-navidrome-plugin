@@ -16,10 +16,10 @@ import (
 var allMoods = []string{"happy", "sad", "aggressive", "relaxed", "party", "danceable"}
 
 const (
-	moodTimeout      = 60 * time.Second
-	moodAttempts     = 2
-	moodSeedPool     = 10 // seeds rotate nightly through the user's most played
-	moodSeedTries    = 5  // seeds tried when Nomarr does not know one (404)
+	moodTimeout      = 12 * time.Second
+	moodBudget       = 15 * time.Second // stop trying seeds after this
+	moodSeedPool     = 10               // seeds rotate nightly through the user's most played
+	moodSeedTries    = 5                // seeds tried when Nomarr does not know one (404)
 	defaultMoodSongs = 50
 	maxMoodSongs     = 100 // Nomarr's limit
 )
@@ -76,39 +76,27 @@ func isNomarrNotFound(err error) bool {
 	return errors.As(err, &ae) && ae.Status == 404 && !ae.fromCloudflare
 }
 
-// moodMixes writes one playlist per mood for the user.
-func moodMixes(cfg pluginConfig, user userConfig, plays []trackPlay, existing map[string]string, tally *writeTally) {
-	moods := userMoods(user)
-	if len(moods) == 0 || len(plays) == 0 {
-		return
-	}
+// moodMix asks Nomarr for the mood's songs, trying seeds in order until one
+// is known. found is false when Nomarr knows none of them.
+func moodMix(cfg pluginConfig, user userConfig, mood string, seeds []trackPlay) (songs []songDescriptor, found bool, err error) {
 	count := defaultMoodSongs
 	if user.MaxSongs != nil && *user.MaxSongs > 0 {
 		count = min(*user.MaxSongs, maxMoodSongs)
 	}
-	order := seedOrder(len(plays), nowFunc().Unix()/86400)
-	for _, mood := range moods {
-		name := moodPlaylistName(mood)
+	deadline := nowFunc().Add(moodBudget)
+	for _, i := range seedOrder(len(seeds), nowFunc().Unix()/86400) {
+		if nowFunc().After(deadline) {
+			break
+		}
 		var resp similarResponse
-		var err error
-		for _, i := range order {
-			resp = similarResponse{}
-			err = postJSON(cfg, "/api/v1/navidrome/mood-mix",
-				moodRequest{Seed: plays[i].Track, Mood: mood, Count: count}, &resp, moodTimeout, moodAttempts)
-			if !isNomarrNotFound(err) {
-				break
-			}
+		err = postJSON(cfg, "/api/v1/navidrome/mood-mix",
+			moodRequest{Seed: seeds[i].Track, Mood: mood, Count: count}, &resp, moodTimeout, 1)
+		if err == nil {
+			return resp.Songs, true, nil
 		}
-		if err != nil {
-			if isNomarrNotFound(err) {
-				logf(pdk.LogWarn, "user %s, playlist %q: Nomarr knows none of the seed tracks", user.Username, name)
-				tally.add(resultSkipped)
-			} else {
-				logf(pdk.LogError, "user %s, playlist %q: %v", user.Username, name, err)
-				tally.add(resultFailed)
-			}
-			continue
+		if !isNomarrNotFound(err) {
+			return nil, false, err
 		}
-		tally.add(writeDescriptors(user.Username, name, resp.Songs, existing))
 	}
+	return nil, false, nil
 }
