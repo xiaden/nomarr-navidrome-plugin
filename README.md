@@ -84,7 +84,8 @@ Nomarr still checks the key. Use `https://` for any URL that leaves the LAN.
 2. The plugin looks the seed up through the matcher (by id) to get its album,
    duration and track number, falling back to the title and artist Navidrome sent.
 3. It POSTs the seed descriptor to `POST /api/v1/navidrome/similar-track`
-   (one attempt, 15 s timeout: a user is waiting, and Navidrome falls back to its
+   (one attempt, 30 s timeout to cover Nomarr's first search after a restart;
+   Navidrome falls back to its
    other agents on error).
 4. Nomarr's descriptors go back to Navidrome as song references. Navidrome's own
    matcher resolves them: fuzzy title + artist, ranked by album and duration.

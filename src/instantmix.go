@@ -11,9 +11,9 @@ import (
 	"github.com/navidrome/navidrome/plugins/pdk/go/types"
 )
 
-// Instant Mix is interactive: one attempt, short timeout, then Navidrome
-// falls back to its other agents.
-const similarTimeout = 15 * time.Second
+// Instant Mix is interactive: one attempt, then Navidrome falls back to its
+// other agents. 30 s covers Nomarr's first search after a restart (~17 s).
+const similarTimeout = 30 * time.Second
 
 type similarRequest struct {
 	Seed       songDescriptor `json:"seed"`
