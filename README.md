@@ -122,11 +122,13 @@ then runs one small job per step for each user in `users`:
    50,000); keep the 200 most played and every track played in the last 28
    days.
 2. **describe**: describe those tracks through the matcher.
-3. **generate**: send the top 200 as `top_plays` to
-   `POST /api/v1/navidrome/playlist/generate` (25 s timeout). Nomarr resolves
-   each descriptor to its own track and drops the ones it cannot place. Then it
-   queues one **write** job per returned playlist, one **cleanup**, and one
-   **mood** job per mood.
+3. **generate**: one job per enabled playlist type, so each Nomarr call stays
+   short. Each sends the top 200 as `top_plays` to
+   `POST /api/v1/navidrome/playlist/generate` with that single type (25 s
+   timeout). Nomarr resolves each descriptor to its own track and drops the
+   ones it cannot place. Each returned playlist gets a **write** job; after the
+   genre call, a **cleanup** job runs. **describe** also queues one **mood** job
+   per mood.
 4. **write**: match the playlist against the library as that user, so only
    tracks they can see are used; then **commit** writes it with Subsonic
    `createPlaylist` as that user. A playlist the user already owns with the same

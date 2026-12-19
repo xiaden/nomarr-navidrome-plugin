@@ -18,9 +18,11 @@ import (
 // the next:
 //
 //	plays    read the user's scrobbles; keep the top 200 and recent plays
-//	describe describe those tracks through the matcher
-//	generate ask Nomarr for the user's playlists; queue a write per playlist,
-//	         a cleanup, and a mood job per mood
+//	describe describe those tracks through the matcher; queue the generate
+//	         jobs and one mood job per mood
+//	generate ask Nomarr for one playlist type (one job per type, so each
+//	         call stays short); queue a write per playlist, and after the
+//	         genre call a cleanup
 //	cleanup  delete genre mixes Nomarr no longer returns (genrecleanup.go)
 //	mood     ask Nomarr for one mood mix seeded from the play history
 //	write    match one playlist's songs against the library as the user
@@ -52,6 +54,7 @@ type job struct {
 	Name    string           `json:"name,omitempty"`
 	Songs   []songDescriptor `json:"songs,omitempty"`
 	Mood    string           `json:"mood,omitempty"`
+	Type    string           `json:"type,omitempty"` // generate: the one playlist type asked for
 
 	Stats     []playStat                `json:"stats,omitempty"`
 	Described map[string]songDescriptor `json:"described,omitempty"`
@@ -188,8 +191,27 @@ func describeJob(j job) (string, error) {
 		logf(pdk.LogInfo, "user %s: none of the played tracks are still in the library, skipping", j.User.Username)
 		return "no plays", nil
 	}
-	return "queued generate", enqueue(job{Kind: "generate", User: j.User, Plays: plays, History: moodHistory(j.Stats, j.Described)})
+	// One generate call per playlist type keeps each Nomarr call short enough
+	// for the 30 s limit; mood jobs follow.
+	types := j.User.EnabledTypes
+	if len(types) == 0 { // unset or empty: every type, as Nomarr's own default
+		types = allPlaylistTypes
+	}
+	for _, t := range types {
+		if err := enqueue(job{Kind: "generate", User: j.User, Type: t, Plays: plays}); err != nil {
+			return "", err
+		}
+	}
+	history := moodHistory(j.Stats, j.Described)
+	for _, mood := range userMoods(j.User) {
+		if err := enqueue(job{Kind: "mood", User: j.User, Mood: mood, History: history}); err != nil {
+			return "", err
+		}
+	}
+	return fmt.Sprintf("queued %d generate, %d mood", len(types), len(userMoods(j.User))), nil
 }
+
+var allPlaylistTypes = []string{"familiar", "discovery", "hidden_gems", "universal", "genre"}
 
 func generateJob(cfg pluginConfig, j job) (string, error) {
 	user := j.User
@@ -197,7 +219,7 @@ func generateJob(cfg pluginConfig, j job) (string, error) {
 	err := postJSON(cfg, "/api/v1/navidrome/playlist/generate", generateRequest{
 		UserID:            user.Username,
 		TopPlays:          j.Plays,
-		EnabledTypes:      user.EnabledTypes,
+		EnabledTypes:      []string{j.Type},
 		MaxSongs:          user.MaxSongs,
 		MinSongs:          user.MinSongs,
 		MaxGenrePlaylists: user.MaxGenrePlaylists,
@@ -219,19 +241,17 @@ func generateJob(cfg pluginConfig, j job) (string, error) {
 			}
 			queued++
 		}
-		if err := enqueue(job{Kind: "cleanup", User: user, Genre: genre, Keep: keep}); err != nil {
-			return "", err
+		// The genre call returns every genre mix, so it alone decides which
+		// old ones go. The fixed playlists never look like "Your … Mix".
+		if j.Type == "genre" {
+			if err := enqueue(job{Kind: "cleanup", User: user, Genre: genre, Keep: keep}); err != nil {
+				return "", err
+			}
 		}
 	} else {
 		logf(pdk.LogInfo, "user %s: nomarr status %q: %s", user.Username, resp.Status, resp.Message)
 	}
-	for _, mood := range userMoods(user) {
-		if err := enqueue(job{Kind: "mood", User: user, Mood: mood, History: j.History}); err != nil {
-			return "", err
-		}
-		queued++
-	}
-	logf(pdk.LogInfo, "user %s: queued %d playlists (from %d plays)", user.Username, queued, len(j.Plays))
+	logf(pdk.LogInfo, "user %s, %s: queued %d playlists (from %d plays)", user.Username, j.Type, queued, len(j.Plays))
 	return fmt.Sprintf("queued %d", queued), nil
 }
 

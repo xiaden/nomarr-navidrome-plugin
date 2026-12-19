@@ -327,11 +327,14 @@ func TestGenerateForUserFlow(t *testing.T) {
 		return `{"subsonic-response":{"status":"ok"}}`, nil
 	}
 	q := fakeQueue(t)
-	if err := enqueue(job{Kind: "plays", User: userConfig{Username: "ann", Moods: []string{}}}); err != nil {
+	if err := enqueue(job{Kind: "plays", User: userConfig{Username: "ann", Moods: []string{}, EnabledTypes: []string{"genre"}}}); err != nil {
 		t.Fatal(err)
 	}
 	if kinds := strings.Join(drain(t, q), ","); kinds != "plays,describe,generate,write,cleanup,commit" {
 		t.Fatalf("jobs: %s", kinds)
+	}
+	if len(gen.EnabledTypes) != 1 || gen.EnabledTypes[0] != "genre" {
+		t.Fatalf("one type per generate call: %v", gen.EnabledTypes)
 	}
 	if len(gen.TopPlays) != 1 || gen.TopPlays[0].Playcount != 2 || gen.TopPlays[0].Track.Title != "Played" || *gen.TopPlays[0].LastPlayed != 200 {
 		t.Fatalf("top_plays: %+v", gen.TopPlays)
@@ -430,14 +433,13 @@ func TestRefusedEnrolment(t *testing.T) {
 	}
 }
 
-// REQ mood mixes: generate queues one mood job per configured mood; each
+// REQ mood mixes: describe queues one mood job per configured mood; each
 // becomes the user's "<Mood> Mix" playlist. The request carries the play
 // history (recent play times plus year counts), not a seed; Nomarr picks the
 // seed. A 404 (nothing played carries the mood) leaves the playlist alone.
 // Unset moods mean all six, an empty list none.
 func TestMoodMixesSeedFromHistory(t *testing.T) {
 	enrolledConfig(t)
-	history := []historyEntry{{Track: songDescriptor{Title: "Played", Artist: "A"}, PlayTimes: []int64{100, 90}, Playcount: 7}}
 	var reqs []moodRequest
 	withSend(t, func(r host.HTTPRequest) (*host.HTTPResponse, error) {
 		if strings.HasSuffix(r.URL, "/playlist/generate") {
@@ -452,11 +454,12 @@ func TestMoodMixesSeedFromHistory(t *testing.T) {
 		return jsonResp(200, moodResponse{Songs: []songDescriptor{{Title: "M1", Artist: "B"}}}), nil
 	})
 	withMatch(t, func(refs []types.SongRef, o host.MatchOptions) ([]*types.Track, error) {
-		return []*types.Track{{ID: "m1"}}, nil
+		return []*types.Track{{ID: "m1", Title: "Played", Artist: "A"}}, nil
 	})
 	old, oldNow := subsonicFunc, nowFunc
 	t.Cleanup(func() { subsonicFunc, nowFunc = old, oldNow })
 	nowFunc = func() time.Time { return time.Unix(1000, 0) }
+	stats := []playStat{{ID: "m1", Count: 7, Last: 100, Recent: []int64{100, 90}}}
 	var names []string
 	subsonicFunc = func(uri string) (string, error) {
 		u, _ := url.Parse(uri)
@@ -466,10 +469,11 @@ func TestMoodMixesSeedFromHistory(t *testing.T) {
 		return `{"subsonic-response":{"status":"ok"}}`, nil
 	}
 	q := fakeQueue(t)
-	if err := enqueue(job{Kind: "generate", User: userConfig{Username: "ann", Moods: []string{"happy", "Sad", "bogus"}}, History: history}); err != nil {
+	user := userConfig{Username: "ann", Moods: []string{"happy", "Sad", "bogus"}, EnabledTypes: []string{"familiar"}}
+	if err := enqueue(job{Kind: "describe", User: user, Stats: stats}); err != nil {
 		t.Fatal(err)
 	}
-	if kinds := strings.Join(drain(t, q), ","); kinds != "generate,cleanup,mood,mood,write,commit" {
+	if kinds := strings.Join(drain(t, q), ","); kinds != "describe,generate,mood,mood,write,commit" {
 		t.Fatalf("jobs: %s", kinds)
 	}
 	if strings.Join(names, ",") != "Happy Mix" {
