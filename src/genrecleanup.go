@@ -34,7 +34,15 @@ func isGenreType(t string) bool { return strings.HasPrefix(t, "genre_") || t == 
 
 // cleanupGenreMixes deletes the user's stale genre mixes and records this
 // run's set. keep holds every playlist name in this run's answer.
-func cleanupGenreMixes(username string, genre []string, keep map[string]bool) {
+//
+// An empty genre set while genre mixes are on is not trusted: it is more
+// likely a Nomarr fault than every genre dropping out at once, so nothing is
+// deleted or recorded.
+func cleanupGenreMixes(username string, enabled bool, genre []string, keep map[string]bool) {
+	if enabled && len(genre) == 0 {
+		logf(pdk.LogWarn, "user %s: Nomarr returned no genre mixes; keeping the existing ones", username)
+		return
+	}
 	key := genreMixesKeyPrefix + username
 	raw, recorded, err := kvGet(key)
 	if err != nil {

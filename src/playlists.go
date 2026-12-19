@@ -9,8 +9,6 @@ import (
 	"time"
 
 	"github.com/navidrome/navidrome/plugins/pdk/go/host"
-	"github.com/navidrome/navidrome/plugins/pdk/go/pdk"
-	"github.com/navidrome/navidrome/plugins/pdk/go/types"
 )
 
 const (
@@ -111,46 +109,6 @@ func collectPlays(username string, since time.Time) ([]playStat, error) {
 		}
 		return out[i].ID < out[j].ID
 	})
-	return out, nil
-}
-
-// matchAll runs the matcher in batches, keeping input positions.
-func matchAll(refs []types.SongRef, opts host.MatchOptions) ([]*types.Track, error) {
-	out := make([]*types.Track, 0, len(refs))
-	for start := 0; start < len(refs); start += matchBatch {
-		end := min(start+matchBatch, len(refs))
-		tracks, err := matchFunc(refs[start:end], opts)
-		if err != nil {
-			return nil, err
-		}
-		if len(tracks) != end-start {
-			return nil, fmt.Errorf("matcher returned %d results for %d songs", len(tracks), end-start)
-		}
-		out = append(out, tracks...)
-	}
-	return out, nil
-}
-
-// describePlays describes the tracks Nomarr needs: the most played (for
-// playlists and the mood fallback) and every track played recently (for mood
-// seeds). Tracks deleted since they were played are left out.
-func describePlays(stats []playStat) (map[string]songDescriptor, error) {
-	refs := make([]types.SongRef, 0, maxTopPlays)
-	for i, st := range stats {
-		if i < maxTopPlays || len(st.Recent) > 0 {
-			refs = append(refs, types.SongRef{ID: st.ID})
-		}
-	}
-	tracks, err := matchAll(refs, host.MatchOptions{})
-	if err != nil {
-		return nil, fmt.Errorf("describing played tracks: %w", err)
-	}
-	out := make(map[string]songDescriptor, len(tracks))
-	for i, t := range tracks {
-		if t != nil && t.ID == refs[i].ID && t.Title != "" {
-			out[t.ID] = descriptorFromTrack(t)
-		}
-	}
 	return out, nil
 }
 
@@ -256,44 +214,4 @@ func writePlaylist(username, name string, ids []string, existing map[string]stri
 		return "", err
 	}
 	return action, nil
-}
-
-type writeResult int
-
-const (
-	resultWritten writeResult = iota
-	resultSkipped
-	resultFailed
-)
-
-// writeDescriptors matches Nomarr's descriptors against the library as the
-// user and writes them as the user's playlist called name.
-func writeDescriptors(username, name string, songs []songDescriptor, existing map[string]string) writeResult {
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return resultSkipped
-	}
-	refs := make([]types.SongRef, 0, len(songs))
-	for _, d := range songs {
-		if d.Title != "" {
-			refs = append(refs, songRefFromDescriptor(d))
-		}
-	}
-	tracks, err := matchAll(refs, host.MatchOptions{Username: username})
-	if err != nil {
-		logf(pdk.LogError, "user %s, playlist %q: matching failed: %v", username, name, err)
-		return resultFailed
-	}
-	ids, unmatched := matchedIDs(tracks)
-	if len(ids) == 0 {
-		logf(pdk.LogWarn, "user %s, playlist %q: none of %d tracks are in this library", username, name, len(refs))
-		return resultSkipped
-	}
-	action, err := writePlaylist(username, name, ids, existing)
-	if err != nil {
-		logf(pdk.LogError, "user %s, playlist %q: %v", username, name, err)
-		return resultFailed
-	}
-	logf(pdk.LogInfo, "user %s: %s playlist %q with %d tracks (%d not in library)", username, action, name, len(ids), unmatched)
-	return resultWritten
 }
