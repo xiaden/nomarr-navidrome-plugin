@@ -20,7 +20,7 @@ import (
 	"github.com/navidrome/navidrome/plugins/pdk/go/taskworker"
 )
 
-const pluginVersion = "0.10.0"
+const pluginVersion = "0.11.0"
 
 type nomarrPlugin struct{}
 
