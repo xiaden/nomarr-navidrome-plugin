@@ -9,6 +9,7 @@ import (
 
 	"github.com/navidrome/navidrome/plugins/pdk/go/host"
 	"github.com/navidrome/navidrome/plugins/pdk/go/pdk"
+	"github.com/navidrome/navidrome/plugins/pdk/go/types"
 )
 
 // Navidrome stops every plugin call after 30 seconds, a scheduler callback
@@ -16,14 +17,18 @@ import (
 // queues one "plays" job per user; each job does one bounded step and queues
 // the next:
 //
-//	plays    read the user's scrobbles and describe their most played tracks
-//	generate ask Nomarr for the user's playlists; queue a write per playlist
-//	         and a mood job per mood
-//	write    match one playlist against the library and write it
-//	mood     ask Nomarr for one mood mix seeded from the play history,
-//	         match and write it
+//	plays    read the user's scrobbles; keep the top 200 and recent plays
+//	describe describe those tracks through the matcher
+//	generate ask Nomarr for the user's playlists; queue a write per playlist,
+//	         a cleanup, and a mood job per mood
+//	cleanup  delete genre mixes Nomarr no longer returns (genrecleanup.go)
+//	mood     ask Nomarr for one mood mix seeded from the play history
+//	write    match one playlist's songs against the library as the user
+//	commit   write the matched playlist
 //
-// The queue runs one job at a time and retries a failed job twice.
+// Matching is the slow part on a busy server, so describe and write match
+// in chunks and stop after matchBudget, queueing themselves again with the
+// rest. The queue runs one job at a time and retries a failed job twice.
 
 const playlistQueue = "nomarr-playlists"
 
@@ -47,6 +52,14 @@ type job struct {
 	Name    string           `json:"name,omitempty"`
 	Songs   []songDescriptor `json:"songs,omitempty"`
 	Mood    string           `json:"mood,omitempty"`
+
+	Stats     []playStat                `json:"stats,omitempty"`
+	Described map[string]songDescriptor `json:"described,omitempty"`
+	Offset    int                       `json:"offset,omitempty"`
+	IDs       []string                  `json:"ids,omitempty"`
+	Unmatched int                       `json:"unmatched,omitempty"`
+	Genre     []string                  `json:"genre,omitempty"`
+	Keep      []string                  `json:"keep,omitempty"`
 }
 
 func enqueue(j job) error {
@@ -99,10 +112,21 @@ func runJob(payload []byte) (string, error) {
 	switch j.Kind {
 	case "plays":
 		return playsJob(j)
+	case "describe":
+		return describeJob(j)
 	case "generate":
 		return generateJob(cfg, j)
+	case "cleanup":
+		keep := make(map[string]bool, len(j.Keep))
+		for _, n := range j.Keep {
+			keep[n] = true
+		}
+		cleanupGenreMixes(u, genreEnabled(j.User), j.Genre, keep)
+		return "cleaned", nil
 	case "write":
-		return writeJob(u, j.Name, j.Songs)
+		return writeJob(j)
+	case "commit":
+		return commitJob(j)
 	case "mood":
 		songs, found, err := moodMix(cfg, j.User, j.Mood, j.History)
 		if err != nil {
@@ -113,7 +137,7 @@ func runJob(payload []byte) (string, error) {
 			logf(pdk.LogInfo, "user %s, playlist %q: nothing played carries this mood; playlist left as it was", u, moodPlaylistName(j.Mood))
 			return "skipped", nil
 		}
-		return writeJob(u, moodPlaylistName(j.Mood), songs)
+		return "queued write", enqueue(job{Kind: "write", User: j.User, Name: moodPlaylistName(j.Mood), Songs: songs})
 	}
 	logf(pdk.LogError, "unknown playlist job %q dropped", j.Kind)
 	return "dropped", nil
@@ -124,16 +148,47 @@ func playsJob(j job) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	described, err := describePlays(stats)
-	if err != nil {
-		return "", err
+	// Only the top 200 and recently played tracks are ever described.
+	kept := make([]playStat, 0, maxTopPlays)
+	for i, st := range stats {
+		if i < maxTopPlays || len(st.Recent) > 0 {
+			kept = append(kept, st)
+		}
 	}
-	plays := topPlays(stats, described)
-	if len(plays) == 0 {
+	if len(kept) == 0 {
 		logf(pdk.LogInfo, "user %s: no play history in the last year, skipping", j.User.Username)
 		return "no plays", nil
 	}
-	return "queued generate", enqueue(job{Kind: "generate", User: j.User, Plays: plays, History: moodHistory(stats, described)})
+	return "queued describe", enqueue(job{Kind: "describe", User: j.User, Stats: kept, Described: map[string]songDescriptor{}})
+}
+
+func describeJob(j job) (string, error) {
+	refs := make([]types.SongRef, len(j.Stats))
+	for i, st := range j.Stats {
+		refs[i] = types.SongRef{ID: st.ID}
+	}
+	tracks, next, err := matchSome(refs, j.Offset, host.MatchOptions{})
+	if err != nil {
+		return "", fmt.Errorf("describing played tracks: %w", err)
+	}
+	if j.Described == nil {
+		j.Described = map[string]songDescriptor{}
+	}
+	for i, t := range tracks {
+		if t != nil && t.ID == refs[j.Offset+i].ID && t.Title != "" {
+			j.Described[t.ID] = descriptorFromTrack(t)
+		}
+	}
+	if next < len(refs) {
+		j.Offset = next
+		return fmt.Sprintf("described %d of %d", next, len(refs)), enqueue(j)
+	}
+	plays := topPlays(j.Stats, j.Described)
+	if len(plays) == 0 {
+		logf(pdk.LogInfo, "user %s: none of the played tracks are still in the library, skipping", j.User.Username)
+		return "no plays", nil
+	}
+	return "queued generate", enqueue(job{Kind: "generate", User: j.User, Plays: plays, History: moodHistory(j.Stats, j.Described)})
 }
 
 func generateJob(cfg pluginConfig, j job) (string, error) {
@@ -152,11 +207,10 @@ func generateJob(cfg pluginConfig, j job) (string, error) {
 	}
 	queued := 0
 	if resp.Status == "ok" {
-		keep := map[string]bool{}
-		var genre []string
+		var keep, genre []string
 		for _, pl := range resp.Playlists {
 			name := strings.TrimSpace(pl.PlaylistName)
-			keep[name] = true
+			keep = append(keep, name)
 			if isGenreType(pl.PlaylistType) {
 				genre = append(genre, name)
 			}
@@ -165,7 +219,9 @@ func generateJob(cfg pluginConfig, j job) (string, error) {
 			}
 			queued++
 		}
-		cleanupGenreMixes(user.Username, genre, keep)
+		if err := enqueue(job{Kind: "cleanup", User: user, Genre: genre, Keep: keep}); err != nil {
+			return "", err
+		}
 	} else {
 		logf(pdk.LogInfo, "user %s: nomarr status %q: %s", user.Username, resp.Status, resp.Message)
 	}
@@ -179,16 +235,99 @@ func generateJob(cfg pluginConfig, j job) (string, error) {
 	return fmt.Sprintf("queued %d", queued), nil
 }
 
-func writeJob(username, name string, songs []songDescriptor) (string, error) {
-	existing, err := ownedPlaylists(username)
+// writeJob matches the next chunk of the playlist's songs as the user and
+// queues itself again with the rest, then a commit.
+func writeJob(j job) (string, error) {
+	refs := make([]types.SongRef, 0, len(j.Songs))
+	for _, d := range j.Songs {
+		if d.Title != "" {
+			refs = append(refs, songRefFromDescriptor(d))
+		}
+	}
+	tracks, next, err := matchSome(refs, j.Offset, host.MatchOptions{Username: j.User.Username})
+	if err != nil {
+		logf(pdk.LogError, "user %s, playlist %q: matching failed: %v", j.User.Username, j.Name, err)
+		return "", err
+	}
+	seen := make(map[string]bool, len(j.IDs))
+	for _, id := range j.IDs {
+		seen[id] = true
+	}
+	ids, unmatched := matchedIDs(tracks)
+	j.Unmatched += unmatched
+	for _, id := range ids {
+		if !seen[id] {
+			seen[id] = true
+			j.IDs = append(j.IDs, id)
+		}
+	}
+	j.Offset = next
+	if next < len(refs) {
+		return fmt.Sprintf("matched %d of %d", next, len(refs)), enqueue(j)
+	}
+	j.Kind, j.Songs, j.Offset = "commit", nil, 0
+	return "queued commit", enqueue(j)
+}
+
+func commitJob(j job) (string, error) {
+	name := strings.TrimSpace(j.Name)
+	if name == "" {
+		return "skipped", nil
+	}
+	if len(j.IDs) == 0 {
+		logf(pdk.LogWarn, "user %s, playlist %q: none of its tracks are in this library", j.User.Username, name)
+		return "skipped", nil
+	}
+	existing, err := ownedPlaylists(j.User.Username)
 	if err != nil {
 		return "", fmt.Errorf("listing playlists: %w", err)
 	}
-	switch writeDescriptors(username, name, songs, existing) {
-	case resultWritten:
-		return "written", nil
-	case resultSkipped:
-		return "skipped", nil
+	action, err := writePlaylist(j.User.Username, name, j.IDs, existing)
+	if err != nil {
+		logf(pdk.LogError, "user %s, playlist %q: %v", j.User.Username, name, err)
+		return "", err
 	}
-	return "", fmt.Errorf("user %s, playlist %q failed", username, name)
+	logf(pdk.LogInfo, "user %s: %s playlist %q with %d tracks (%d not in library)", j.User.Username, action, name, len(j.IDs), j.Unmatched)
+	return action, nil
+}
+
+const (
+	matchBudget = 12 * time.Second // per job, well under Navidrome's 30 s
+	matchChunk  = 10
+)
+
+// matchSome matches refs from offset on, a chunk at a time, until all are
+// done or matchBudget is used. It returns the tracks for refs[from:next].
+func matchSome(refs []types.SongRef, from int, opts host.MatchOptions) ([]*types.Track, int, error) {
+	start := nowFunc()
+	next := from
+	var out []*types.Track
+	for next < len(refs) {
+		if next > from && nowFunc().Sub(start) > matchBudget {
+			break
+		}
+		end := min(next+matchChunk, len(refs))
+		tracks, err := matchFunc(refs[next:end], opts)
+		if err != nil {
+			return nil, from, err
+		}
+		if len(tracks) != end-next {
+			return nil, from, fmt.Errorf("matcher returned %d results for %d songs", len(tracks), end-next)
+		}
+		out = append(out, tracks...)
+		next = end
+	}
+	return out, next, nil
+}
+
+func genreEnabled(u userConfig) bool {
+	if u.EnabledTypes == nil {
+		return true
+	}
+	for _, t := range u.EnabledTypes {
+		if t == "genre" {
+			return true
+		}
+	}
+	return false
 }

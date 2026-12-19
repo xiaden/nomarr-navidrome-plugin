@@ -330,7 +330,7 @@ func TestGenerateForUserFlow(t *testing.T) {
 	if err := enqueue(job{Kind: "plays", User: userConfig{Username: "ann", Moods: []string{}}}); err != nil {
 		t.Fatal(err)
 	}
-	if kinds := strings.Join(drain(t, q), ","); kinds != "plays,generate,write" {
+	if kinds := strings.Join(drain(t, q), ","); kinds != "plays,describe,generate,write,cleanup,commit" {
 		t.Fatalf("jobs: %s", kinds)
 	}
 	if len(gen.TopPlays) != 1 || gen.TopPlays[0].Playcount != 2 || gen.TopPlays[0].Track.Title != "Played" || *gen.TopPlays[0].LastPlayed != 200 {
@@ -469,7 +469,7 @@ func TestMoodMixesSeedFromHistory(t *testing.T) {
 	if err := enqueue(job{Kind: "generate", User: userConfig{Username: "ann", Moods: []string{"happy", "Sad", "bogus"}}, History: history}); err != nil {
 		t.Fatal(err)
 	}
-	if kinds := strings.Join(drain(t, q), ","); kinds != "generate,mood,mood" {
+	if kinds := strings.Join(drain(t, q), ","); kinds != "generate,cleanup,mood,mood,write,commit" {
 		t.Fatalf("jobs: %s", kinds)
 	}
 	if strings.Join(names, ",") != "Happy Mix" {
@@ -514,7 +514,7 @@ func TestJobFailuresRetryOrDrop(t *testing.T) {
 	old := subsonicFunc
 	t.Cleanup(func() { subsonicFunc = old })
 	subsonicFunc = func(string) (string, error) { return "", errors.New("navidrome busy") }
-	raw, _ := json.Marshal(job{Kind: "write", User: userConfig{Username: "ann"}, Name: "X", Songs: []songDescriptor{{Title: "a", Artist: "b"}}})
+	raw, _ := json.Marshal(job{Kind: "commit", User: userConfig{Username: "ann"}, Name: "X", IDs: []string{"a"}})
 	if _, err := runJob(raw); err == nil {
 		t.Fatal("failed write not retried")
 	}
@@ -527,7 +527,8 @@ func TestJobFailuresRetryOrDrop(t *testing.T) {
 // only ones the plugin can tell it wrote. First run (no record): owned
 // "Your … Mix" playlists created since the plugin started are swept, while
 // older look-alikes, mood mixes and this run's playlists stay. Later runs
-// delete only recorded genre names that dropped out.
+// delete only recorded genre names that dropped out. An empty genre answer
+// while genre mixes are on deletes nothing (a Nomarr fault, not a change).
 func TestGenreCleanupDeletesOnlyOwnStaleMixes(t *testing.T) {
 	kv := fakeKV{}
 	withKV(t, kv)
@@ -555,17 +556,67 @@ func TestGenreCleanupDeletesOnlyOwnStaleMixes(t *testing.T) {
 		return `{"subsonic-response":{"status":"ok"}}`, nil
 	}
 	keep := map[string]bool{"Your Metal Mix": true, "Discover Weekly": true}
-	cleanupGenreMixes("ann", []string{"Your Metal Mix"}, keep)
+	cleanupGenreMixes("ann", true, []string{"Your Metal Mix"}, keep)
 	if strings.Join(deleted, ",") != "1" {
 		t.Fatalf("first run deleted %v", deleted)
 	}
 	if string(kv[genreMixesKeyPrefix+"ann"]) != `["Your Metal Mix"]` {
 		t.Fatalf("recorded %s", kv[genreMixesKeyPrefix+"ann"])
 	}
-	// Next run: Metal drops out; the old-looking Road Trip mix is never touched.
+	// An empty genre answer while genre mixes are on is not trusted.
 	deleted = nil
-	cleanupGenreMixes("ann", nil, map[string]bool{"Discover Weekly": true})
+	cleanupGenreMixes("ann", true, nil, map[string]bool{"Discover Weekly": true})
+	if len(deleted) != 0 || string(kv[genreMixesKeyPrefix+"ann"]) != `["Your Metal Mix"]` {
+		t.Fatalf("empty answer deleted %v / recorded %s", deleted, kv[genreMixesKeyPrefix+"ann"])
+	}
+	// Next run: Metal drops out for Rock; the old-looking Road Trip mix is never touched.
+	cleanupGenreMixes("ann", true, []string{"Your Rock Mix"}, map[string]bool{"Your Rock Mix": true, "Discover Weekly": true})
 	if strings.Join(deleted, ",") != "2" {
 		t.Fatalf("second run deleted %v", deleted)
+	}
+}
+
+// REQ 30 s limit: matching stops after matchBudget and the job queues itself
+// with the rest, so a slow server never pushes one call past Navidrome's cap.
+// The matched ids carry over and the playlist is written once, by a commit.
+func TestWriteJobContinuesInChunks(t *testing.T) {
+	enrolledConfig(t)
+	clock := time.Unix(0, 0)
+	oldNow := nowFunc
+	t.Cleanup(func() { nowFunc = oldNow })
+	nowFunc = func() time.Time { return clock }
+	var chunks []int
+	withMatch(t, func(refs []types.SongRef, o host.MatchOptions) ([]*types.Track, error) {
+		chunks = append(chunks, len(refs))
+		clock = clock.Add(7 * time.Second) // a slow server
+		out := make([]*types.Track, len(refs))
+		for i, r := range refs {
+			out[i] = &types.Track{ID: "id-" + r.Name}
+		}
+		return out, nil
+	})
+	old := subsonicFunc
+	t.Cleanup(func() { subsonicFunc = old })
+	var created []string
+	subsonicFunc = func(uri string) (string, error) {
+		u, _ := url.Parse(uri)
+		if u.Path == "createPlaylist" {
+			created = append(created, strings.Join(u.Query()["songId"], ","))
+		}
+		return `{"subsonic-response":{"status":"ok"}}`, nil
+	}
+	songs := make([]songDescriptor, 25)
+	for i := range songs {
+		songs[i] = songDescriptor{Title: fmt.Sprintf("s%02d", i), Artist: "A"}
+	}
+	q := fakeQueue(t)
+	if err := enqueue(job{Kind: "write", User: userConfig{Username: "ann"}, Name: "X", Songs: songs}); err != nil {
+		t.Fatal(err)
+	}
+	if kinds := strings.Join(drain(t, q), ","); kinds != "write,write,commit" {
+		t.Fatalf("jobs: %s (chunks %v)", kinds, chunks)
+	}
+	if len(created) != 1 || strings.Count(created[0], ",") != 24 {
+		t.Fatalf("created %v", created)
 	}
 }

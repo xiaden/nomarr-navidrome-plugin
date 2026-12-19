@@ -119,15 +119,23 @@ queues work. A task queue (one job at a time, two retries a minute apart)
 then runs one small job per step for each user in `users`:
 
 1. **plays**: count the user's scrobbles from the last 365 days (at most
-   50,000) and describe the 200 most played tracks through the matcher.
-2. **generate**: send them as `top_plays` to
+   50,000); keep the 200 most played and every track played in the last 28
+   days.
+2. **describe**: describe those tracks through the matcher.
+3. **generate**: send the top 200 as `top_plays` to
    `POST /api/v1/navidrome/playlist/generate` (25 s timeout). Nomarr resolves
-   each descriptor to its own track and drops the ones it cannot place. One
-   **write** job is queued per returned playlist, and one **mood** job per mood.
-3. **write**: match the playlist against the library as that user, so only
-   tracks they can see are used, and write it with Subsonic `createPlaylist` as
-   that user. A playlist the user already owns with the same name has its tracks
-   replaced; another user's playlist with that name is never touched.
+   each descriptor to its own track and drops the ones it cannot place. Then it
+   queues one **write** job per returned playlist, one **cleanup**, and one
+   **mood** job per mood.
+4. **write**: match the playlist against the library as that user, so only
+   tracks they can see are used; then **commit** writes it with Subsonic
+   `createPlaylist` as that user. A playlist the user already owns with the same
+   name has its tracks replaced; another user's playlist with that name is never
+   touched.
+
+Matching is the slow step on a busy server. **describe** and **write** match
+10 tracks at a time and stop after 12 s, queueing themselves again with the
+rest, so no job comes near the 30 s limit.
 
 One user's failure is logged and does not stop the others. A user without
 scrobbles in the window is skipped.
@@ -150,7 +158,7 @@ scrobbles in the window is skipped.
 
 Playlist names come from Nomarr (e.g. "Discover Weekly", "Your Rock Mix").
 
-Genre mixes come and go with what the user plays. The **generate** job deletes
+Genre mixes come and go with what the user plays. The **cleanup** job deletes
 the user's genre mixes that Nomarr no longer returns, and only ones the plugin
 wrote: names it recorded as genre mixes on an earlier run (in its KV store).
 The first time, before any record exists, it removes owned "Your … Mix"
