@@ -9,7 +9,9 @@
 # listed, so a LAN build lists the Docker network's subnet too.
 # Output: dist/nomarr[-NAME].ndp (plugin.wasm + manifest.json).
 
-.PHONY: build test package clean
+.PHONY: build test package clean release
+
+SHELL       := /usr/bin/env bash
 
 GO          ?= go
 export GOTOOLCHAIN ?= go1.25.5
@@ -41,3 +43,9 @@ package: test build
 
 clean:
 	rm -rf $(DIST_DIR)
+
+# Trigger the GitHub release workflow: make release V=1.2.3 [BETA=1]
+release:
+	@if [[ ! "$${V}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$$ ]]; then echo "Usage: make release V=X.Y.Z [BETA=N]"; exit 1; fi
+	gh workflow run create-release.yml -f version=$${V} -f beta=$(BETA)
+	@echo "Release workflow triggered. Progress: gh run list --workflow=create-release.yml"

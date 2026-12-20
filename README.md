@@ -47,8 +47,16 @@ or CIDR covering them is listed, so a LAN build also lists the Docker network's
 subnet (`docker network inspect <net> --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}'`).
 `*` is rejected. The output is `dist/nomarr-NAME.ndp`, and `dist/` is not committed.
 
-There is no prebuilt release package: a package only works for the hosts it was
-built with, so build your own.
+Each [release](https://github.com/xiaden/nomarr-navidrome-plugin/releases)
+ships `nomarr-lan.ndp`, built for the common case of Nomarr next to Navidrome:
+it may call the host `nomarr` and the private ranges in `release-hosts.txt`
+(`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`). For any other hostname,
+such as a public one, build your own package as above.
+
+Releases come from GitHub Actions (`.github/workflows/`): `build.yml` tests
+and packages every push and pull request, and `make release V=X.Y.Z` runs
+`create-release.yml`, which sets the version in `manifest.json` and `main.go`,
+tags `vX.Y.Z` and attaches the package.
 
 ## Install
 
