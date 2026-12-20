@@ -58,8 +58,8 @@ jobs:
       - name: Set the version in manifest.json and main.go
         run: |
           jq --arg v "$VERSION" '.version = $v' manifest.json > manifest.tmp && mv manifest.tmp manifest.json
-          sed -i -E "s/^const pluginVersion = \".*\"/const pluginVersion = \"${VERSION}\"/" main.go
-          grep -q "const pluginVersion = \"${VERSION}\"" main.go
+          sed -i -E "s/^var pluginVersion = \"[^\"]*\"/var pluginVersion = \"${VERSION}\"/" main.go
+          grep -q "var pluginVersion = \"${VERSION}\"" main.go
 
       - name: Run tests
         run: make test
