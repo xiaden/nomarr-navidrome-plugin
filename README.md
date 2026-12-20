@@ -1,6 +1,9 @@
 # Nomarr Navidrome plugin
 
-A Navidrome WASM plugin that connects Navidrome to Nomarr's audio embeddings:
+A Navidrome WASM plugin that connects Navidrome to
+[Nomarr](https://tea.nyxcore.me/out-workshop-general/nomarr)'s audio
+embeddings. It is Nomarr's companion: it needs a running Nomarr, and Nomarr
+needs it to put anything into Navidrome.
 
 - **Instant Mix**: Nomarr's nearest-neighbour search over audio embeddings
   supplies the tracks.
@@ -18,6 +21,9 @@ different machines, and Navidrome can be a hosted instance outside the LAN.
   scrobble-history host services. It is built against the 0.64.2 PDK and tested
   on 0.64.2 and 0.65.0. Scrobble history (`EnableScrobbleHistory`, on by
   default) is required for personal playlists.
+- [Nomarr](https://tea.nyxcore.me/out-workshop-general/nomarr) 1.0.0 or newer,
+  reachable from Navidrome over HTTP(S). The plugin and Nomarr share the
+  `/api/v1/navidrome/*` API, so update both together.
 - A one-time enrolment code from Nomarr (see [Enrolment](#enrolment)).
 - For building: Go 1.25 (the Makefile pins `GOTOOLCHAIN=go1.25.5`), `make`,
   `jq`, `zip`.
@@ -40,6 +46,9 @@ work), IPs or CIDRs. Navidrome refuses private and loopback addresses unless an 
 or CIDR covering them is listed, so a LAN build also lists the Docker network's
 subnet (`docker network inspect <net> --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}'`).
 `*` is rejected. The output is `dist/nomarr-NAME.ndp`, and `dist/` is not committed.
+
+There is no prebuilt release package: a package only works for the hosts it was
+built with, so build your own.
 
 ## Install
 
@@ -220,15 +229,24 @@ for more detail.
 
 ## Development
 
-The source is `src/`: `config.go` (settings), `client.go` (HTTP to Nomarr),
+The Go source sits at the repository root, as in Navidrome's own plugins:
+`config.go` (settings), `client.go` (HTTP to Nomarr),
 `enrol.go` (enrolment), `instantmix.go`, `playlists.go`, `jobs.go` (the task
 queue), `moodmix.go`, `genrecleanup.go`, `descriptors.go` (descriptor ↔
 Navidrome types) and `main.go` (registration and schedule). Host calls go through package
 variables (`sendFunc`, `matchFunc`, `scrobblesFunc`, `subsonicFunc`,
-`configFunc`), so `main_test.go` runs on the host without Navidrome. The API
-contract is `nomarr/interfaces/api/v1/navidrome_v1_if.py`. Change both sides
-together.
+`configFunc`), so `main_test.go` runs on the host without Navidrome
+(`make test`).
+
+The API contract lives in Nomarr:
+[`nomarr/interfaces/api/v1/navidrome_v1_if.py`](https://tea.nyxcore.me/out-workshop-general/nomarr/src/branch/develop/nomarr/interfaces/api/v1/navidrome_v1_if.py),
+with its request and response models beside it. Change both repositories
+together, and bump `version` in `manifest.json` (and `pluginVersion` in
+`main.go`, sent as the User-Agent) with every plugin change.
+
+The plugin lived in Nomarr's repository (`navidrome-plugin/`) until
+2026-12-21; its history up to then was carried over.
 
 ## License
 
-Same as Nomarr.
+[CC BY-NC-SA 4.0](LICENSE), the same as Nomarr.
