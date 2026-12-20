@@ -1,0 +1,86 @@
+name: Create Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (e.g. 1.2.3, without the 'v' prefix)"
+        required: true
+        type: string
+      beta:
+        description: "Beta number (1, 2, 3...). Leave empty for a stable release"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  create-release:
+    name: Create Release
+    runs-on: ubuntu-latest
+    # GitHub only: on the Gitea forge, the forge contract handles builds.
+    if: github.server_url == 'https://github.com'
+    steps:
+      - name: Validate version format
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid version format '$VERSION'. Use X.Y.Z (e.g. 1.2.3)"
+            exit 1
+          fi
+
+      - name: Compute full version
+        env:
+          VERSION: ${{ inputs.version }}
+          BETA: ${{ inputs.beta }}
+        run: |
+          if [[ -n "$BETA" && "$BETA" != "0" ]]; then VERSION="${VERSION}-beta-${BETA}"; fi
+          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
+
+      - name: Check out code
+        uses: actions/checkout@v6
+
+      - name: Check tag does not already exist
+        run: |
+          if git ls-remote --tags origin "refs/tags/v${VERSION}" | grep -q .; then
+            echo "::error::Tag v${VERSION} already exists"
+            exit 1
+          fi
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - name: Set the version in manifest.json and main.go
+        run: |
+          jq --arg v "$VERSION" '.version = $v' manifest.json > manifest.tmp && mv manifest.tmp manifest.json
+          sed -i -E "s/^const pluginVersion = \".*\"/const pluginVersion = \"${VERSION}\"/" main.go
+          grep -q "const pluginVersion = \"${VERSION}\"" main.go
+
+      - name: Run tests
+        run: make test
+
+      - name: Build and package plugin
+        run: make package NAME=lan NOMARR_HOSTS="$(cat release-hosts.txt)"
+
+      - name: Commit, tag, and push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add manifest.json main.go
+          git commit --allow-empty -m "Release v${VERSION}"
+          git tag "v${VERSION}"
+          git push origin main "v${VERSION}"
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          PRERELEASE=""
+          if [[ "$VERSION" == *-beta-* ]]; then PRERELEASE="--prerelease"; fi
+          gh release create "v${VERSION}" dist/nomarr-lan.ndp \
+            --title "v${VERSION}" --generate-notes $PRERELEASE

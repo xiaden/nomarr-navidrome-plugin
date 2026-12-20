@@ -1,0 +1,51 @@
+name: Build
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Test and package
+    runs-on: ubuntu-latest
+    # GitHub only: on the Gitea forge, the forge contract handles builds.
+    if: github.server_url == 'https://github.com'
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v6
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - name: Run tests
+        run: make test
+
+      - name: Append PR info to version
+        if: github.event_name == 'pull_request'
+        run: |
+          SUFFIX="PR${{ github.event.pull_request.number }}-$(echo '${{ github.event.pull_request.head.sha }}' | cut -c1-7)"
+          jq --arg s "$SUFFIX" '.version = .version + "-" + $s' manifest.json > manifest.tmp && mv manifest.tmp manifest.json
+
+      - name: Append git SHA to version
+        if: github.event_name == 'push'
+        run: |
+          SHA=$(echo '${{ github.sha }}' | cut -c1-7)
+          jq --arg s "$SHA" '.version = .version + "-" + $s' manifest.json > manifest.tmp && mv manifest.tmp manifest.json
+
+      # The hosts a package may call are fixed when it is built. CI builds the
+      # same-Docker-host package the release ships; see README "Build".
+      - name: Build and package plugin
+        run: make package NAME=lan NOMARR_HOSTS="$(cat release-hosts.txt)"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: nomarr-lan
+          path: dist/nomarr-lan.ndp
