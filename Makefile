@@ -13,7 +13,6 @@
 
 GO          ?= go
 export GOTOOLCHAIN ?= go1.25.5
-SRC_DIR     := src
 DIST_DIR    := dist
 WASM_OUT    := $(DIST_DIR)/plugin.wasm
 NAME        ?=
@@ -21,10 +20,10 @@ NDP_OUT     := $(DIST_DIR)/nomarr$(if $(NAME),-$(NAME)).ndp
 STAGE       := $(DIST_DIR)/stage$(if $(NAME),-$(NAME))
 
 build: | $(DIST_DIR)
-	cd $(SRC_DIR) && GOOS=wasip1 GOARCH=wasm $(GO) build -trimpath -buildmode=c-shared -o ../$(WASM_OUT) .
+	GOOS=wasip1 GOARCH=wasm $(GO) build -trimpath -buildmode=c-shared -o $(WASM_OUT) .
 
 test:
-	cd $(SRC_DIR) && $(GO) vet . && GOOS=wasip1 GOARCH=wasm $(GO) vet . && $(GO) test -count=1 ./...
+	$(GO) vet . && GOOS=wasip1 GOARCH=wasm $(GO) vet . && $(GO) test -count=1 ./...
 
 $(DIST_DIR):
 	mkdir -p $(DIST_DIR)

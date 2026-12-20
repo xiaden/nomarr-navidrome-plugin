@@ -3,7 +3,7 @@
   "author": "Nomarr",
   "version": "0.11.0",
   "description": "Nomarr audio-similarity Instant Mix, scheduled personal playlists and mood mixes",
-  "website": "https://github.com/xiaden/nomarr",
+  "website": "https://tea.nyxcore.me/out-workshop-general/nomarr-navidrome-plugin",
   "permissions": {
     "http": {
       "reason": "Call the Nomarr API (enroll, similar-track, playlist/generate, mood-mix). Hosts are pinned at build time: make package NOMARR_HOSTS=...",

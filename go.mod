@@ -1,4 +1,4 @@
-module github.com/nomarr/navidrome-plugin
+module tea.nyxcore.me/out-workshop-general/nomarr-navidrome-plugin
 
 go 1.25
 
