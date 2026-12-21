@@ -194,7 +194,7 @@ func describeJob(j job) (string, error) {
 	// One generate call per playlist type keeps each Nomarr call short enough
 	// for the 30 s limit; mood jobs follow.
 	types := j.User.EnabledTypes
-	if len(types) == 0 { // unset or empty: every type, as Nomarr's own default
+	if types == nil { // unset: every type. An empty list (all unticked) means none, as for moods.
 		types = allPlaylistTypes
 	}
 	for _, t := range types {

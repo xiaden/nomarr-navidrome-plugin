@@ -32,7 +32,7 @@ type pluginConfig struct {
 // userConfig is one entry of the "users" config array.
 type userConfig struct {
 	Username          string   `json:"username"`
-	EnabledTypes      []string `json:"enabled_types,omitempty"`
+	EnabledTypes      []string `json:"enabled_types"` // nil = all types, empty = none (no omitempty: the job queue must keep "none")
 	MaxSongs          *int     `json:"max_songs,omitempty"`
 	MinSongs          *int     `json:"min_songs,omitempty"`
 	MaxGenrePlaylists *int     `json:"max_genre_playlists,omitempty"`
