@@ -125,7 +125,7 @@ func withCredentials(cfg pluginConfig) (pluginConfig, error) {
 		}
 	}
 	if stored == nil {
-		return cfg, errors.New("not enrolled: create an enrolment code in Nomarr (Settings → API Keys) and enter it as enrolment_code")
+		return cfg, errors.New("not enrolled: create an enrolment code in Nomarr (POST /api/web/api-key/navidrome-enrolment-code, see the plugin README) and enter it as enrolment_code")
 	}
 	cfg.APIKey = stored.Credential
 	cfg.CFClientID, cfg.CFClientSecret = stored.CFClientID, stored.CFClientSecret

@@ -1,34 +1,98 @@
 # Nomarr Navidrome plugin
 
-A Navidrome WASM plugin that connects Navidrome to
-[Nomarr](https://tea.nyxcore.me/out-workshop-general/nomarr)'s audio
-embeddings. It is Nomarr's companion: it needs a running Nomarr, and Nomarr
-needs it to put anything into Navidrome.
+Personal playlists, mood mixes and a better Instant Mix for
+[Navidrome](https://www.navidrome.org/), chosen by how songs actually sound.
+The plugin connects Navidrome to
+[Nomarr](https://tea.nyxcore.me/out-workshop-general/nomarr), which analyses
+your library's audio. It needs a running Nomarr.
 
-- **Instant Mix**: Nomarr's nearest-neighbour search over audio embeddings
-  supplies the tracks.
-- **Personal playlists**: on a schedule, each configured user's play history
-  goes to Nomarr, and the playlists it returns are written to that user's
-  account, along with one mood mix per mood.
+![Playlists the plugin wrote for one user](docs/images/playlists.png)
 
-Tracks cross between the two as title/artist/album/duration descriptors, so
-Nomarr and Navidrome only need to hold the same songs. They can run on
-different machines, and Navidrome can be a hosted instance outside the LAN.
+## What you get
 
-## Requirements
+- **Personal playlists, every night**, for each user you choose: Your Mix,
+  Discover Weekly, Hidden Gems, Your Favorites and one mix per genre you play
+  ("Your Rock Mix", "Your Metal Mix", …), built from that user's own plays.
+- **Mood mixes**: Happy, Sad, Aggressive, Relaxed, Party and Danceable Mix,
+  seeded from what the user played recently, so "Happy" is their kind of happy.
+- **Instant Mix by sound**: Navidrome's Instant Mix gets songs that sound like
+  the one you started from, not just songs by similar artists.
 
-- Navidrome **0.64.2 or newer**: the plugin uses the matcher and
-  scrobble-history host services. It is built against the 0.64.2 PDK and tested
-  on 0.64.2 and 0.65.0. Scrobble history (`EnableScrobbleHistory`, on by
-  default) is required for personal playlists.
-- [Nomarr](https://tea.nyxcore.me/out-workshop-general/nomarr) 1.0.0 or newer,
-  reachable from Navidrome over HTTP(S). The plugin and Nomarr share the
-  `/api/v1/navidrome/*` API, so update both together.
-- A one-time enrolment code from Nomarr (see [Enrolment](#enrolment)).
-- For building: Go 1.25 (the Makefile pins `GOTOOLCHAIN=go1.25.5`), `make`,
-  `jq`, `zip`.
+Playlists are ordinary Navidrome playlists owned by the user, so every
+Subsonic app shows them (Symfonium, Feishin, the web player…). Each night's
+run replaces the songs in place, so the playlists keep their place in your apps.
+
+![A generated mix](docs/images/mix.png)
+
+## Compatibility
+
+| | Version |
+| --- | --- |
+| Navidrome | **0.64.2 or newer.** Built against the Navidrome plugin kit (PDK) of 0.64.2; tested on 0.64.2 and 0.65.0. Older versions lack the matcher and scrobble-history services it needs. |
+| Nomarr | **1.0.0 or newer.** The plugin and Nomarr share the `/api/v1/navidrome/*` API, so update them together. |
+| Navidrome settings | Plugins on (`Plugins.Enabled`, the default). Scrobble history on (`EnableScrobbleHistory`, the default): personal playlists are built from it. |
+
+Nomarr and Navidrome only need to hold the same songs: tracks pass between
+them as title, artist, album and duration. They can run on different machines,
+and Navidrome can be a hosted instance outside your network.
+
+## Quick start
+
+This walks through the common setup: Nomarr and Navidrome running side by
+side (same Docker host or network). If Navidrome reaches Nomarr by a public
+hostname instead, build your own package first (see [Build](#build)), then
+follow the same steps.
+
+1. **Get the package.** Download `nomarr-lan.ndp` from the latest
+   [release](https://github.com/xiaden/nomarr-navidrome-plugin/releases).
+   It may call the host `nomarr` and private network addresses.
+2. **Install it.** Copy the file into Navidrome's plugins folder: `plugins/`
+   inside Navidrome's data folder (`/data/plugins` in the Docker image; on
+   PikaPods, upload it to `data/plugins/` over SFTP). In Navidrome's web UI,
+   as an admin, open the **Plugins** page (`/app/#/plugin`) and click
+   **Rescan**.
+3. **Get an enrolment code from Nomarr.** It lets the plugin sign itself in,
+   so no password or API key goes into Navidrome. The code is valid for 15
+   minutes and works once:
+
+   ```bash
+   TOKEN=$(curl -s -X POST http://nomarr:8356/api/web/authentication/login \
+     -H 'Content-Type: application/json' -d '{"password":"<Nomarr admin password>"}' | jq -r .session_token)
+   curl -s -X POST http://nomarr:8356/api/web/api-key/navidrome-enrolment-code \
+     -H "Authorization: Bearer $TOKEN"
+   ```
+
+4. **Fill in the plugin's settings.** Open the **nomarr** plugin:
+   - **Nomarr API URL**: how Navidrome reaches Nomarr, e.g. `http://nomarr:8356`.
+   - **Enrolment Code**: the `code` from step 3.
+   - Tick **Enable Personal Playlists**. The schedule `0 3 * * *` runs at
+     03:00 every night (server time).
+   - Under **Playlist Users**, click **+** for each person who should get
+     playlists, and enter their Navidrome username. Every playlist type and
+     mood is on by default; untick what they don't want.
+   - Turn on **Allow all users** (or pick the same users) and
+     **Allow all libraries**. The plugin needs both to read plays and write
+     playlists.
+   - Click **Save**, then switch the plugin on at the top of the page.
+
+   ![The plugin's settings in Navidrome, one user expanded](docs/images/settings.png)
+
+5. **Turn on Instant Mix by sound (optional).** Add `nomarr` to the front of
+   Navidrome's agents list (`ND_AGENTS`, or `Agents` in the config file),
+   before the agents already there, e.g. `nomarr,lastfm`, and restart
+   Navidrome. Other agents are still used when Nomarr has no answer.
+6. **Check it.** Navidrome's log should show
+   `nomarr: enrolled with Nomarr as client …`. The first playlists appear after
+   the next scheduled run. To see them sooner, set the schedule a few minutes
+   ahead, save, and set it back afterwards. A user needs at least one play in
+   the last year to get playlists; apps such as Symfonium show new playlists
+   after their next sync.
+
+Stuck? See [Troubleshooting](#troubleshooting).
 
 ## Build
+
+Needs Go 1.25 (the Makefile pins `GOTOOLCHAIN=go1.25.5`), `make`, `jq` and `zip`.
 
 The hosts the plugin may call are fixed in its manifest when you package it.
 Navidrome refuses every other host, so each deployment gets its own build:
@@ -58,7 +122,9 @@ and packages every push and pull request, and `make release V=X.Y.Z` runs
 `create-release.yml`, which sets the version in `manifest.json` and `main.go`,
 tags `vX.Y.Z` and attaches the package.
 
-## Install
+## Install (reference)
+
+The [Quick start](#quick-start) covers these steps; this is the short form.
 
 1. Copy the `.ndp` into Navidrome's plugins folder (`<DataFolder>/plugins`
    by default, `/data/plugins` in the Docker image). On PikaPods, enable SFTP for
@@ -126,6 +192,71 @@ not mistaken for an answer. Behind Access, `/api/v1/navidrome/enroll` needs a
 bypass (it is called before the plugin has the service token); every other
 path stays behind the token, and Nomarr still checks the credential. Use
 `https://` for any URL that leaves the LAN.
+
+## How it fits into Navidrome
+
+Navidrome plugins can't serve HTTP: the plugin adds no URL to Navidrome and
+no page to its web UI. Navidrome calls into it through the plugin hooks below,
+and it calls back through Navidrome's host services.
+
+### Hooks Navidrome calls
+
+| Hook | When | What the plugin does |
+| --- | --- | --- |
+| `lifecycle.OnInit` | the plugin loads, or its settings are saved | Reads the settings, creates its task queue and (re)schedules the nightly run. Enrols with Nomarr if the code changed. |
+| `scheduler.OnCallback` | at `pp_schedule_cron` | Queues one job per user in `users` and returns at once (every hook call is capped at 30 s). |
+| `taskworker.OnTaskExecute` | each queued job | Runs one step for one user: plays, describe, generate, write, commit, cleanup or mood. See [Personal playlists](#personal-playlists). |
+| `metadata.GetSimilarSongsByTrack` | Instant Mix, with `nomarr` in `Agents` | Asks Nomarr for songs that sound like the seed. See [Instant Mix](#instant-mix). |
+
+Not implemented, so Navidrome asks its other agents for them: the other
+metadata hooks (`GetArtistMBID`, `GetArtistURL`, `GetArtistBiography`,
+`GetSimilarArtists`, `GetArtistImages`, `GetArtistTopSongs`, `GetAlbumInfo`,
+`GetAlbumImages`, `GetSimilarSongsByAlbum`, `GetSimilarSongsByArtist`), and the
+`scrobbler`, `lyrics`, `sonicsimilarity` and `websocket` capabilities.
+
+### Navidrome services it uses
+
+These are the permissions in `manifest.json`; Navidrome shows each with its
+reason on the plugin's page.
+
+| Permission | Used for |
+| --- | --- |
+| `http` | Calls to Nomarr only, at the hosts fixed in the package. |
+| `scrobbleRetriever` | Reading each configured user's play history (scrobbles). |
+| `matcher` + `library` | Turning Nomarr's title/artist/album/duration descriptors into songs in your library, and describing played songs to Nomarr. |
+| `subsonicapi` + `users` | As each configured user: `getPlaylists` (find playlists the user owns), `createPlaylist` (create one, or replace its songs) and `deletePlaylist` (only genre mixes the plugin wrote and Nomarr no longer returns). No other Subsonic call. |
+| `scheduler`, `taskqueue` | The nightly run, and one small job at a time after it. |
+| `kvstore` | The plugin's Nomarr credential and its record of the genre mixes it wrote. |
+
+## Nomarr endpoints
+
+The plugin calls four endpoints, all `POST` with JSON bodies, under the
+`nomarr_url` setting. Each request carries `User-Agent:
+nomarr-navidrome-plugin/<version>`, the plugin's enrolled credential as
+`Authorization: Bearer …`, and, when Nomarr issued one, a Cloudflare Access
+service token (`CF-Access-Client-Id` / `CF-Access-Client-Secret`). Redirects
+are never followed.
+
+| Endpoint | Called | Timeout, attempts |
+| --- | --- | --- |
+| `/api/v1/navidrome/enroll` | Once, to trade the enrolment code for a credential (sent without one). | 30 s, 2 |
+| `/api/v1/navidrome/similar-track` | Each Instant Mix: the seed song's descriptor. | 30 s, 1 |
+| `/api/v1/navidrome/playlist/generate` | Each night, once per user and playlist type: the user's 200 most played songs. | 25 s, 1 (the job queue retries twice, a minute apart) |
+| `/api/v1/navidrome/mood-mix` | Each night, once per user and mood: the user's recent play history (`history`). | 20 s, 1 (same job retries) |
+
+Not used by the plugin:
+
+- `mood-mix` with a single `seed` song instead of `history`. The endpoint
+  accepts either; the plugin always sends history.
+- Everything under `/api/web/navidrome/` (previews, templates, static
+  playlists, playlist push, song sync, status). That is Nomarr's own web UI,
+  which logs in with a session, not the plugin's credential.
+- `/api/web/api-key/navidrome-enrolment-code` and
+  `/api/web/api-key/navidrome-clients`: the admin creates codes and revokes
+  clients there (see [Enrolment](#enrolment)); the plugin never calls them.
+
+The request and response models are in Nomarr's
+[`nomarr/interfaces/api/v1/navidrome_v1_if.py`](https://tea.nyxcore.me/out-workshop-general/nomarr/src/branch/develop/nomarr/interfaces/api/v1/navidrome_v1_if.py).
 
 ## Instant Mix
 
@@ -257,4 +388,6 @@ The plugin lived in Nomarr's repository (`navidrome-plugin/`) until
 
 ## License
 
-[CC BY-NC-SA 4.0](LICENSE), the same as Nomarr.
+[GNU AGPL-3.0](LICENSE). Each package contains Navidrome's plugin kit, which is
+GPL-3.0, so the plugin is licensed GPL-compatibly; Nomarr itself keeps its own
+license.
