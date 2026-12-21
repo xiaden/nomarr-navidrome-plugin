@@ -51,16 +51,12 @@ follow the same steps.
    PikaPods, upload it to `data/plugins/` over SFTP). In Navidrome's web UI,
    as an admin, open the **Plugins** page (`/app/#/plugin`) and click
    **Rescan**.
-3. **Get an enrolment code from Nomarr.** It lets the plugin sign itself in,
-   so no password or API key goes into Navidrome. The code is valid for 15
-   minutes and works once:
-
-   ```bash
-   TOKEN=$(curl -s -X POST http://nomarr:8356/api/web/authentication/login \
-     -H 'Content-Type: application/json' -d '{"password":"<Nomarr admin password>"}' | jq -r .session_token)
-   curl -s -X POST http://nomarr:8356/api/web/api-key/navidrome-enrolment-code \
-     -H "Authorization: Bearer $TOKEN"
-   ```
+3. **Get an enrolment code from Nomarr.** In Nomarr, open
+   **Playlists → Navidrome** and click **Create enrolment code** on the
+   **Navidrome plugin** card. The code lets the plugin sign itself in, so no
+   password or API key goes into Navidrome. It is valid for 15 minutes and
+   works once. (Without the web UI, see [Enrolment](#enrolment) for the API
+   call.)
 
 4. **Fill in the plugin's settings.** Open the **nomarr** plugin:
    - **Nomarr API URL**: how Navidrome reaches Nomarr, e.g. `http://nomarr:8356`.
@@ -69,7 +65,9 @@ follow the same steps.
      03:00 every night (server time).
    - Under **Playlist Users**, click **+** for each person who should get
      playlists, and enter their Navidrome username. Every playlist type and
-     mood is on by default; untick what they don't want.
+     mood is on by default; untick what they don't want. Unticking every
+     type means no playlists of those types, and unticking every mood means
+     no mood mixes.
    - Turn on **Allow all users** (or pick the same users) and
      **Allow all libraries**. The plugin needs both to read plays and write
      playlists.
@@ -158,9 +156,11 @@ with admin rights.
 
 ### Enrolment
 
-1. In Nomarr, create a code (valid 15 minutes, single use). The web UI has no
-   button for it; use the web API with a session token (log in with the admin
-   password, then ask for a code):
+1. In Nomarr, create a code (valid 15 minutes, single use): **Playlists →
+   Navidrome → Create enrolment code**. The same card lists the plugins that
+   are signed in, each with **Sign out** to revoke it. Without the web UI, use
+   the web API with a session token (log in with the admin password, then ask
+   for a code):
 
    ```bash
    TOKEN=$(curl -s -X POST http://nomarr:8356/api/web/authentication/login \
@@ -310,7 +310,7 @@ scrobbles in the window is skipped.
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `username` | required | Navidrome username. The plugin must be granted this user. |
-| `enabled_types` | Nomarr's config | Any of `familiar`, `discovery`, `hidden_gems`, `universal`, `genre`. |
+| `enabled_types` | all five | Playlist types to write: any of `familiar`, `discovery`, `hidden_gems`, `universal`, `genre`. `[]` (every type unticked) turns them off. |
 | `max_songs` | Nomarr's config (50) | Most tracks per playlist. |
 | `min_songs` | Nomarr's config (10) | Nomarr skips playlists with fewer tracks. |
 | `max_genre_playlists` | Nomarr's config (5) | 1-25. |

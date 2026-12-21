@@ -624,3 +624,51 @@ func TestWriteJobContinuesInChunks(t *testing.T) {
 		t.Fatalf("created %v", created)
 	}
 }
+
+// REQ settings: unticking every playlist type means no playlists of those
+// types, the same as unticking every mood; leaving the setting out means all.
+// The choice survives the trip through the task queue.
+func TestUntickedTypesMeanNone(t *testing.T) {
+	enrolledConfig(t)
+	oldS := scrobblesFunc
+	t.Cleanup(func() { scrobblesFunc = oldS })
+	scrobblesFunc = func(string, host.ScrobbleOptions) ([]host.ScrobbleRef, *host.ScrobbleOptions, error) {
+		return []host.ScrobbleRef{{MediaFileID: "p1", SubmissionTime: 100}}, nil, nil
+	}
+	withMatch(t, func(refs []types.SongRef, o host.MatchOptions) ([]*types.Track, error) {
+		return []*types.Track{{ID: "p1", Title: "Played", Artist: "A", Album: "X", Duration: 100}}, nil
+	})
+	withSend(t, func(r host.HTTPRequest) (*host.HTTPResponse, error) {
+		return jsonResp(200, generateResponse{Status: "ok"}), nil
+	})
+	count := func(kinds []string, kind string) int {
+		n := 0
+		for _, k := range kinds {
+			if k == kind {
+				n++
+			}
+		}
+		return n
+	}
+	for _, tc := range []struct {
+		name     string
+		types    []string
+		generate int
+	}{
+		{"all unticked", []string{}, 0},
+		{"unset", nil, len(allPlaylistTypes)},
+		{"two ticked", []string{"familiar", "genre"}, 2},
+	} {
+		q := fakeQueue(t)
+		if err := enqueue(job{Kind: "plays", User: userConfig{Username: "ann", Moods: []string{}, EnabledTypes: tc.types}}); err != nil {
+			t.Fatal(err)
+		}
+		kinds := drain(t, q)
+		if got := count(kinds, "generate"); got != tc.generate {
+			t.Fatalf("%s: %d generate jobs, want %d (%v)", tc.name, got, tc.generate, kinds)
+		}
+		if tc.name == "all unticked" && count(kinds, "cleanup") != 0 {
+			t.Fatalf("all unticked: a genre cleanup ran (%v)", kinds)
+		}
+	}
+}
