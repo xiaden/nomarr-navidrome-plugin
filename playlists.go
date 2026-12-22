@@ -157,23 +157,37 @@ func subsonicAs(endpoint string, params url.Values, username string) (map[string
 	return envelope.Response, nil
 }
 
-// ownedPlaylists maps playlist name to id for playlists the user owns. Public
-// playlists of other users are left out, so they are never overwritten.
-func ownedPlaylists(username string) (map[string]string, error) {
+// Playlist names carry their owner ("Discover Weekly · lily"): Navidrome shows
+// an admin every user's playlists, and without the owner they all look the
+// same. Inside the plugin (Nomarr's answer, the genre record, mood names)
+// playlists go by their base name; the owner is added only when writing.
+const ownerSeparator = " · "
+
+func ownedName(base, username string) string { return base + ownerSeparator + username }
+
+// ownedPlaylists maps base name to the user's playlist with that name. Public
+// playlists of other users are left out, so they are never overwritten. A
+// playlist still under its base name (written before names carried the owner)
+// is used only when there is none with the owner's name, and gets renamed.
+func ownedPlaylists(username string) (map[string]ownedPlaylist, error) {
 	list, err := ownedPlaylistList(username)
 	if err != nil {
 		return nil, err
 	}
-	owned := make(map[string]string, len(list))
+	owned := make(map[string]ownedPlaylist, len(list))
 	for _, p := range list {
-		owned[p.Name] = p.ID
+		if prev, ok := owned[p.Name]; ok && prev.Display == ownedName(p.Name, username) {
+			continue
+		}
+		owned[p.Name] = p
 	}
 	return owned, nil
 }
 
 type ownedPlaylist struct {
 	ID      string
-	Name    string
+	Name    string // base name, without the owner
+	Display string // the name in Navidrome
 	Created time.Time
 }
 
@@ -196,22 +210,27 @@ func ownedPlaylistList(username string) ([]ownedPlaylist, error) {
 		}
 	}
 	out := make([]ownedPlaylist, 0, len(body.Playlist))
+	suffix := ownerSeparator + username
 	for _, p := range body.Playlist {
 		if strings.EqualFold(p.Owner, username) {
 			created, _ := time.Parse(time.RFC3339Nano, p.Created)
-			out = append(out, ownedPlaylist{ID: p.ID, Name: p.Name, Created: created})
+			out = append(out, ownedPlaylist{ID: p.ID, Name: strings.TrimSuffix(p.Name, suffix), Display: p.Name, Created: created})
 		}
 	}
 	return out, nil
 }
 
-// writePlaylist creates the playlist, or replaces the tracks of the user's
-// existing playlist with that name.
-func writePlaylist(username, name string, ids []string, existing map[string]string) (string, error) {
+// writePlaylist creates the playlist under the owner's name, or replaces the
+// tracks of the user's existing playlist with that base name, keeping its id
+// (players keep favourites and pins by id). One still under its base name is
+// renamed to carry the owner.
+func writePlaylist(username, base string, ids []string, existing map[string]ownedPlaylist) (string, error) {
+	name := ownedName(base, username)
 	params := url.Values{}
 	action := "created"
-	if id, ok := existing[name]; ok {
-		params.Set("playlistId", id)
+	p, ok := existing[base]
+	if ok {
+		params.Set("playlistId", p.ID)
 		action = "updated"
 	} else {
 		params.Set("name", name)
@@ -221,6 +240,12 @@ func writePlaylist(username, name string, ids []string, existing map[string]stri
 	}
 	if _, err := subsonicAs("createPlaylist", params, username); err != nil {
 		return "", err
+	}
+	if ok && p.Display != name {
+		if _, err := subsonicAs("updatePlaylist", url.Values{"playlistId": {p.ID}, "name": {name}}, username); err != nil {
+			return "", fmt.Errorf("renaming %q: %w", p.Display, err)
+		}
+		action = "updated and renamed"
 	}
 	return action, nil
 }

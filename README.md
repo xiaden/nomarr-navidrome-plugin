@@ -230,7 +230,7 @@ reason on the plugin's page.
 | `http` | Calls to Nomarr only, at the hosts fixed in the package. |
 | `scrobbleRetriever` | Reading each configured user's play history (scrobbles). |
 | `matcher` + `library` | Turning Nomarr's title/artist/album/duration descriptors into songs in your library, and describing played songs to Nomarr. |
-| `subsonicapi` + `users` | As each configured user: `getPlaylists` (find playlists the user owns), `createPlaylist` (create one, or replace its songs) and `deletePlaylist` (only genre mixes the plugin wrote and Nomarr no longer returns). No other Subsonic call. |
+| `subsonicapi` + `users` | As each configured user: `getPlaylists` (find playlists the user owns), `createPlaylist` (create one, or replace its songs), `updatePlaylist` (only to rename a playlist written before names carried the owner) and `deletePlaylist` (only genre mixes the plugin wrote and Nomarr no longer returns). No other Subsonic call. |
 | `scheduler`, `taskqueue` | The nightly run, and one small job at a time after it. |
 | `kvstore` | The plugin's Nomarr credential, its record of the genre mixes it wrote, and each user's play count while the nightly run reads it (up to 32 MB). |
 
@@ -303,9 +303,13 @@ then runs one small job per step for each user in `users`:
    per mood.
 4. **write**: match the playlist against the library as that user, so only
    tracks they can see are used; then **commit** writes it with Subsonic
-   `createPlaylist` as that user. A playlist the user already owns with the same
-   name has its tracks replaced; another user's playlist with that name is never
-   touched.
+   `createPlaylist` as that user. Each name carries its owner, for example
+   "Discover Weekly · lily": Navidrome shows an admin every user's playlists,
+   and without the owner they all look alike. A playlist the user already owns
+   with that name has its tracks replaced and keeps its id, so favourites and
+   pins in players survive the nightly run; one from before names carried the
+   owner ("Discover Weekly") is renamed in place. Another user's playlist is
+   never touched.
 
 Matching is the slow step on a busy server. **describe** and **write** match
 10 tracks at a time and stop after 12 s, queueing themselves again with the
@@ -344,7 +348,7 @@ mixes and every playlist in the current answer are never deleted.
 
 After a user's playlists, each mood in `moods` (all six when unset) becomes
 the user's playlist "Happy Mix", "Sad Mix", "Aggressive Mix", "Relaxed Mix",
-"Party Mix" or "Danceable Mix". Navidrome gives plugins no UI of their own, so
+"Party Mix" or "Danceable Mix" (with the owner added, as above). Navidrome gives plugins no UI of their own, so
 playlists are how mood mixes reach the player.
 
 1. The **plays** job also collects the user's play history for mood seeding:
