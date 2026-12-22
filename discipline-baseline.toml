@@ -6,4 +6,4 @@ version = 3
 findings = []
 
 [assertions]
-"main_test.go" = 107
+"main_test.go" = 112
