@@ -1,7 +1,7 @@
 {
   "name": "nomarr",
   "author": "xiaden",
-  "version": "0.12.0",
+  "version": "0.12.1",
   "description": "Nomarr audio-similarity Instant Mix, scheduled personal playlists and mood mixes",
   "website": "https://github.com/xiaden/nomarr-navidrome-plugin",
   "permissions": {

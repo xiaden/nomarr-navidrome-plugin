@@ -56,13 +56,18 @@ type job struct {
 	Mood    string           `json:"mood,omitempty"`
 	Type    string           `json:"type,omitempty"` // generate: the one playlist type asked for
 
-	Stats     []playStat                `json:"stats,omitempty"`
-	Described map[string]songDescriptor `json:"described,omitempty"`
-	Offset    int                       `json:"offset,omitempty"`
-	IDs       []string                  `json:"ids,omitempty"`
-	Unmatched int                       `json:"unmatched,omitempty"`
-	Genre     []string                  `json:"genre,omitempty"`
-	Keep      []string                  `json:"keep,omitempty"`
+	Stats []playStat `json:"stats,omitempty"`
+	// plays: the next scrobble page to read, the per-track counts so far and
+	// the mood window's start, carried from step to step.
+	Cursor     *host.ScrobbleOptions     `json:"cursor,omitempty"`
+	Counted    map[string]*playStat      `json:"counted,omitempty"`
+	RecentFrom int64                     `json:"recent_from,omitempty"`
+	Described  map[string]songDescriptor `json:"described,omitempty"`
+	Offset     int                       `json:"offset,omitempty"`
+	IDs        []string                  `json:"ids,omitempty"`
+	Unmatched  int                       `json:"unmatched,omitempty"`
+	Genre      []string                  `json:"genre,omitempty"`
+	Keep       []string                  `json:"keep,omitempty"`
 }
 
 func enqueue(j job) error {
@@ -146,11 +151,25 @@ func runJob(payload []byte) (string, error) {
 	return "dropped", nil
 }
 
+// playsJob counts one page of the user's play history per run and queues
+// itself until the history window is read, then ranks the tracks.
 func playsJob(j job) (string, error) {
-	stats, err := collectPlays(j.User.Username, nowFunc().Add(-historyWindow))
+	if j.Cursor == nil {
+		from := nowFunc().Add(-historyWindow).Unix()
+		j.Cursor = &host.ScrobbleOptions{FromTimestamp: &from, Descending: true, MaxItems: scrobblePage}
+		j.Counted = map[string]*playStat{}
+		j.RecentFrom = nowFunc().Add(-moodRecentWindow).Unix()
+	}
+	next, n, err := countPlayPage(j.User.Username, *j.Cursor, j.RecentFrom, j.Counted)
 	if err != nil {
 		return "", err
 	}
+	if next != nil {
+		next.MaxItems = scrobblePage
+		j.Cursor = next
+		return fmt.Sprintf("counted %d plays", n), enqueue(j)
+	}
+	stats := rankPlays(j.Counted)
 	// Only the top 200 and recently played tracks are ever described.
 	kept := make([]playStat, 0, maxTopPlays)
 	for i, st := range stats {
