@@ -381,11 +381,39 @@ func TestOwnedPlaylistsIgnoresOtherOwners(t *testing.T) {
 			t.Fatalf("uri %s", uri)
 		}
 		return `{"subsonic-response":{"status":"ok","playlists":{"playlist":[
-			{"id":"1","name":"Discovery","owner":"ann"},{"id":"2","name":"Familiar","owner":"bob"}]}}}`, nil
+			{"id":"1","name":"Discovery","owner":"ann"},{"id":"2","name":"Familiar · bob","owner":"bob"},
+			{"id":"3","name":"Happy Mix · ann","owner":"ann"},{"id":"4","name":"Your Mix · ann","owner":"ann"},
+			{"id":"5","name":"Your Mix","owner":"ann"}]}}}`, nil
 	}
 	got, err := ownedPlaylists("ann")
-	if err != nil || len(got) != 1 || got["Discovery"] != "1" {
+	if err != nil || len(got) != 3 || got["Discovery"].ID != "1" || got["Happy Mix"].ID != "3" || got["Your Mix"].ID != "4" {
 		t.Fatalf("%v %v", got, err)
+	}
+}
+
+// REQ playlist names: every playlist the plugin writes carries its owner
+// ("Happy Mix · ann"), so an admin, who sees every user's playlists, can tell
+// them apart. One already named so is updated in place, by id, not renamed.
+func TestWritePlaylistNamesCarryTheOwner(t *testing.T) {
+	old := subsonicFunc
+	t.Cleanup(func() { subsonicFunc = old })
+	var calls []string
+	subsonicFunc = func(uri string) (string, error) {
+		calls = append(calls, uri)
+		return `{"subsonic-response":{"status":"ok"}}`, nil
+	}
+	existing := map[string]ownedPlaylist{"Happy Mix": {ID: "3", Name: "Happy Mix", Display: "Happy Mix · ann"}}
+	if a, err := writePlaylist("ann", "Happy Mix", []string{"s1"}, existing); err != nil || a != "updated" {
+		t.Fatalf("%q %v", a, err)
+	}
+	if a, err := writePlaylist("ann", "Sad Mix", []string{"s1"}, existing); err != nil || a != "created" {
+		t.Fatalf("%q %v", a, err)
+	}
+	up, _ := url.Parse(calls[0])
+	cr, _ := url.Parse(calls[1])
+	if len(calls) != 2 || up.Query().Get("playlistId") != "3" || up.Query().Get("name") != "" ||
+		cr.Path != "createPlaylist" || cr.Query().Get("name") != "Sad Mix · ann" {
+		t.Fatalf("%v", calls)
 	}
 }
 
@@ -478,10 +506,16 @@ func TestGenerateForUserFlow(t *testing.T) {
 	if keys := sortedKeys(track); keys != "album,album_artist,artist,disc_number,duration_ms,title,track_number" {
 		t.Fatalf("played track keys %s", keys)
 	}
-	create, _ := url.Parse(calls[len(calls)-1])
+	// The playlist still under its old name keeps its id and is renamed to
+	// carry its owner.
+	rename, _ := url.Parse(calls[len(calls)-1])
+	if rename.Path != "updatePlaylist" || rename.Query().Get("playlistId") != "9" || rename.Query().Get("name") != "Discovery · ann" {
+		t.Fatalf("rename: %s", calls[len(calls)-1])
+	}
+	create, _ := url.Parse(calls[len(calls)-2])
 	cq := create.Query()
 	if create.Path != "createPlaylist" || cq.Get("playlistId") != "9" || cq.Get("u") != "ann" || len(cq["songId"]) != 1 || cq.Get("songId") != "n1" {
-		t.Fatalf("createPlaylist: %s", calls[len(calls)-1])
+		t.Fatalf("createPlaylist: %s", calls[len(calls)-2])
 	}
 }
 
@@ -615,7 +649,7 @@ func TestMoodMixesSeedFromHistory(t *testing.T) {
 	if kinds := strings.Join(drain(t, q), ","); kinds != "describe,generate,mood,mood,write,commit" {
 		t.Fatalf("jobs: %s", kinds)
 	}
-	if strings.Join(names, ",") != "Happy Mix" {
+	if strings.Join(names, ",") != "Happy Mix · ann" {
 		t.Fatalf("names %v (a 404 must not write)", names)
 	}
 	r := reqs[0]
