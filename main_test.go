@@ -883,3 +883,44 @@ func TestFewPlaysStillMakeMoodMixes(t *testing.T) {
 		t.Fatalf("jobs: %s", kinds)
 	}
 }
+
+// REQ generate request: Nomarr refuses a play without a title or artist (422
+// for the whole call), so a played track missing either is left out.
+func TestUntaggedPlayedTracksLeftOut(t *testing.T) {
+	enrolledConfig(t)
+	oldS := scrobblesFunc
+	t.Cleanup(func() { scrobblesFunc = oldS })
+	var page []host.ScrobbleRef
+	for _, id := range []string{"ok", "noartist", "notitle"} {
+		for i := 0; i < minPlayCount; i++ {
+			page = append(page, host.ScrobbleRef{MediaFileID: id, SubmissionTime: int64(100 + i)})
+		}
+	}
+	scrobblesFunc = func(string, host.ScrobbleOptions) ([]host.ScrobbleRef, *host.ScrobbleOptions, error) {
+		return page, nil, nil
+	}
+	withMatch(t, func(refs []types.SongRef, o host.MatchOptions) ([]*types.Track, error) {
+		out := make([]*types.Track, len(refs))
+		for i, r := range refs {
+			out[i] = map[string]*types.Track{
+				"ok":       {ID: "ok", Title: "T", Artist: "A"},
+				"noartist": {ID: "noartist", Title: "T", Artist: " "},
+				"notitle":  {ID: "notitle", Title: "", Artist: "A"},
+			}[r.ID]
+		}
+		return out, nil
+	})
+	var gen generateRequest
+	withSend(t, func(r host.HTTPRequest) (*host.HTTPResponse, error) {
+		_ = json.Unmarshal(r.Body, &gen)
+		return jsonResp(200, generateResponse{Status: "no_data"}), nil
+	})
+	q := fakeQueue(t)
+	if err := enqueue(job{Kind: "plays", User: userConfig{Username: "ann", Moods: []string{}, EnabledTypes: []string{"familiar"}}, Start: true}); err != nil {
+		t.Fatal(err)
+	}
+	drain(t, q)
+	if len(gen.Plays) != 1 || gen.Plays[0].Track.Artist != "A" {
+		t.Fatalf("%+v", gen.Plays)
+	}
+}

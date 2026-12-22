@@ -229,7 +229,9 @@ func describeJob(j job) (string, error) {
 		j.Described = map[string]songDescriptor{}
 	}
 	for i, t := range tracks {
-		if t != nil && t.ID == refs[j.Offset+i].ID && t.Title != "" {
+		// Nomarr matches on title and artist and refuses a play without
+		// either, so an untagged track is left out rather than failing the call.
+		if t != nil && t.ID == refs[j.Offset+i].ID && strings.TrimSpace(t.Title) != "" && strings.TrimSpace(t.Artist) != "" {
 			j.Described[t.ID] = descriptorFromTrack(t)
 		}
 	}

@@ -52,6 +52,9 @@ const moodRecentWindow = 28 * 24 * time.Hour
 
 // moodHistory lists every recently played track plus the most played of the
 // year, with their play times and counts.
+// maxMoodHistory is Nomarr's limit on mood-mix history entries.
+const maxMoodHistory = 5000
+
 func moodHistory(stats []playStat, described map[string]songDescriptor) []historyEntry {
 	out := make([]historyEntry, 0, maxTopPlays)
 	for i, st := range stats {
@@ -65,6 +68,9 @@ func moodHistory(stats []playStat, described map[string]songDescriptor) []histor
 		times := st.Recent
 		if times == nil {
 			times = []int64{}
+		}
+		if len(out) == maxMoodHistory {
+			break // Nomarr's limit; ranked by count, so the most played are kept
 		}
 		out = append(out, historyEntry{Track: playedFromDescriptor(d), PlayTimes: times, Playcount: st.Count})
 	}
