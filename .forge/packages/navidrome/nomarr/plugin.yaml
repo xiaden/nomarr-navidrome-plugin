@@ -1,0 +1,5 @@
+version: '1'
+source: .
+hosts_file: release-hosts.txt
+package: nomarr-lan.ndp
+version_symbol: main.pluginVersion

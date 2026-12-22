@@ -120,6 +120,12 @@ and packages every push and pull request, and `make release V=X.Y.Z` runs
 `create-release.yml`, which sets the version in `manifest.json` and `main.go`,
 tags `vX.Y.Z` and attaches the package.
 
+On the Gitea forge the same package is built by Mana's Navidrome plugin unit
+(`.forge/packages/navidrome/nomarr/plugin.yaml`; checks in
+`.forge/testing/pre.yaml`): every pull request and push to `main` builds
+`nomarr-lan.ndp` as a workflow artifact, and a `vX.Y.Z` tag matching the
+`manifest.json` version attaches it to the Gitea release.
+
 ## Install (reference)
 
 The [Quick start](#quick-start) covers these steps; this is the short form.
