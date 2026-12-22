@@ -17,9 +17,12 @@ const (
 	generateTimeout  = 25 * time.Second
 	generateAttempts = 1
 	historyWindow    = 365 * 24 * time.Hour
-	maxScrobbles     = 50000 // per user per run
-	maxTopPlays      = 200   // Nomarr's pp_top_n default
-	matchBatch       = 200
+	// scrobblePage is Navidrome's largest scrobble page (host GetScrobbles:
+	// "The maximum value (and default) ... is 5000"). One page is read per
+	// queued plays job, so the whole history window is counted in bounded steps.
+	scrobblePage = 5000
+	maxTopPlays  = 200 // Nomarr's pp_top_n default
+	matchBatch   = 200
 )
 
 // trackPlay is one entry of top_plays: a played track and how often.
@@ -57,48 +60,50 @@ var (
 )
 
 // playStat aggregates one track's scrobbles.
+// playStat is one track's plays. Short JSON names keep the counts carried
+// between queued plays jobs well under Navidrome's 1 MB task payload limit.
 type playStat struct {
-	ID     string
-	Count  int
-	Last   int64
-	Recent []int64 // play times within moodRecentWindow, newest first
+	ID     string  `json:"i,omitempty"` // empty while counting: the map key holds it
+	Count  int     `json:"c"`
+	Last   int64   `json:"l"`
+	Recent []int64 `json:"r,omitempty"` // play times within moodRecentWindow, newest first
 }
 
-// collectPlays counts the user's scrobbles in the history window, most played first.
-func collectPlays(username string, since time.Time) ([]playStat, error) {
-	from := since.Unix()
-	recentFrom := nowFunc().Add(-moodRecentWindow).Unix()
-	opts := host.ScrobbleOptions{FromTimestamp: &from, Descending: true, MaxItems: 5000}
-	stats := map[string]*playStat{}
-	total := 0
-	for total < maxScrobbles {
-		page, next, err := scrobblesFunc(username, opts)
-		if err != nil {
-			return nil, fmt.Errorf("reading scrobbles: %w", err)
-		}
-		for _, s := range page {
-			st := stats[s.MediaFileID]
-			if st == nil {
-				st = &playStat{ID: s.MediaFileID}
-				stats[s.MediaFileID] = st
-			}
-			st.Count++
-			if s.SubmissionTime >= recentFrom {
-				st.Recent = append(st.Recent, s.SubmissionTime)
-			}
-			if s.SubmissionTime > st.Last {
-				st.Last = s.SubmissionTime
-			}
-		}
-		total += len(page)
-		if next == nil || len(page) == 0 {
-			break
-		}
-		opts = *next
+// countPlayPage reads one page of the user's scrobbles into stats and returns the
+// options for the next page, or nil once the window is exhausted. Plays at or
+// after recentFrom also keep their times, for mood mixes.
+func countPlayPage(username string, opts host.ScrobbleOptions, recentFrom int64, stats map[string]*playStat) (*host.ScrobbleOptions, int, error) {
+	page, next, err := scrobblesFunc(username, opts)
+	if err != nil {
+		return nil, 0, fmt.Errorf("reading scrobbles: %w", err)
 	}
+	for _, s := range page {
+		st := stats[s.MediaFileID]
+		if st == nil {
+			st = &playStat{}
+			stats[s.MediaFileID] = st
+		}
+		st.Count++
+		if s.SubmissionTime >= recentFrom {
+			st.Recent = append(st.Recent, s.SubmissionTime)
+		}
+		if s.SubmissionTime > st.Last {
+			st.Last = s.SubmissionTime
+		}
+	}
+	if len(page) == 0 {
+		return nil, 0, nil
+	}
+	return next, len(page), nil
+}
+
+// rankPlays orders counted tracks most played first, ties broken by most recent.
+func rankPlays(stats map[string]*playStat) []playStat {
 	out := make([]playStat, 0, len(stats))
-	for _, st := range stats {
-		out = append(out, *st)
+	for id, st := range stats {
+		ranked := *st
+		ranked.ID = id
+		out = append(out, ranked)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Count != out[j].Count {
@@ -109,7 +114,7 @@ func collectPlays(username string, since time.Time) ([]playStat, error) {
 		}
 		return out[i].ID < out[j].ID
 	})
-	return out, nil
+	return out
 }
 
 // topPlays is the most played described tracks, for playlist generation.

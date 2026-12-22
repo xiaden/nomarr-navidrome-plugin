@@ -211,34 +211,78 @@ func TestInstantMixSeedFallback(t *testing.T) {
 	}
 }
 
-// REQ play history: scrobbles in the window are counted per track across
-// pages, most played first, ties broken by most recent.
-func TestCollectPlaysAggregatesPages(t *testing.T) {
+// REQ play history: every scrobble in the window is counted per track, read
+// one bounded page per queued plays job with no total cap, most played first,
+// ties broken by most recent.
+func TestPlaysJobCountsEveryPageInBoundedSteps(t *testing.T) {
+	enrolledConfig(t)
 	old := scrobblesFunc
 	t.Cleanup(func() { scrobblesFunc = old })
-	calls := 0
-	scrobblesFunc = func(user string, o host.ScrobbleOptions) ([]host.ScrobbleRef, *host.ScrobbleOptions, error) {
-		calls++
-		if user != "ann" || o.FromTimestamp == nil {
-			t.Fatalf("user=%s opts=%+v", user, o)
-		}
-		if calls == 1 {
-			return []host.ScrobbleRef{{MediaFileID: "a", SubmissionTime: 10}, {MediaFileID: "b", SubmissionTime: 30}}, &host.ScrobbleOptions{FromTimestamp: o.FromTimestamp, Descending: true, Offset: 2}, nil
-		}
-		return []host.ScrobbleRef{{MediaFileID: "a", SubmissionTime: 20}, {MediaFileID: "c", SubmissionTime: 5}}, nil, nil
-	}
 	oldNow := nowFunc
 	t.Cleanup(func() { nowFunc = oldNow })
 	// Only plays at or after 15 fall inside the mood window.
 	nowFunc = func() time.Time { return time.Unix(15, 0).Add(moodRecentWindow) }
-	got, err := collectPlays("ann", time.Unix(0, 0))
+	const pages = 4
+	calls := 0
+	scrobblesFunc = func(user string, o host.ScrobbleOptions) ([]host.ScrobbleRef, *host.ScrobbleOptions, error) {
+		if user != "ann" || o.FromTimestamp == nil || o.MaxItems != scrobblePage || o.Offset != calls*2 {
+			t.Fatalf("call %d: user=%s opts=%+v", calls, user, o)
+		}
+		calls++
+		page := []host.ScrobbleRef{{MediaFileID: "a", SubmissionTime: int64(10 * calls)}, {MediaFileID: "b", SubmissionTime: 30}}
+		if calls == pages {
+			return append(page[:1], host.ScrobbleRef{MediaFileID: "c", SubmissionTime: 5}), nil, nil
+		}
+		return page, &host.ScrobbleOptions{FromTimestamp: o.FromTimestamp, Descending: true, Offset: calls * 2, MaxItems: o.MaxItems}, nil
+	}
+	q := fakeQueue(t)
+	if err := enqueue(job{Kind: "plays", User: userConfig{Username: "ann", Moods: []string{}, EnabledTypes: []string{}}}); err != nil {
+		t.Fatal(err)
+	}
+	var plays []job
+	for len(*q) > 0 {
+		var j job
+		_ = json.Unmarshal((*q)[0], &j)
+		if j.Kind != "plays" {
+			plays = append(plays, j) // the describe job that follows the last page
+			break
+		}
+		before := calls
+		next := (*q)[0]
+		*q = (*q)[1:]
+		if _, err := runJob(next); err != nil {
+			t.Fatal(err)
+		}
+		if calls != before+1 {
+			t.Fatalf("a plays step made %d scrobble reads, want 1", calls-before)
+		}
+	}
+	if calls != pages || len(plays) != 1 {
+		t.Fatalf("calls=%d jobs=%+v", calls, plays)
+	}
+	got := plays[0].Stats
+	if len(got) != 3 || got[0].ID != "a" || got[0].Count != pages || got[0].Last != 40 ||
+		got[1].ID != "b" || got[1].Count != pages-1 || got[2].ID != "c" || got[2].Recent != nil {
+		t.Fatalf("%+v", got)
+	}
+}
+
+// REQ 30 s limit / task payload: the counts carried between plays steps for a
+// heavy year (20,000 distinct tracks, each played often) fit Navidrome's 1 MB
+// task payload limit.
+func TestPlayCountsFitTheTaskPayload(t *testing.T) {
+	counted := make(map[string]*playStat, 20000)
+	for i := 0; i < 20000; i++ {
+		counted[fmt.Sprintf("%022d", i)] = &playStat{Count: 999, Last: 1797000000}
+	}
+	from := int64(1765000000)
+	raw, err := json.Marshal(job{Kind: "plays", User: userConfig{Username: "ann"}, Counted: counted,
+		Cursor: &host.ScrobbleOptions{FromTimestamp: &from, Descending: true, MaxItems: scrobblePage, Offset: 900000}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := got[0]
-	if len(got) != 3 || a.ID != "a" || a.Count != 2 || a.Last != 20 || len(a.Recent) != 1 || a.Recent[0] != 20 ||
-		got[1].ID != "b" || len(got[1].Recent) != 1 || got[2].ID != "c" || got[2].Recent != nil {
-		t.Fatalf("%+v", got)
+	if len(raw) >= 1<<20 {
+		t.Fatalf("payload %d bytes", len(raw))
 	}
 }
 

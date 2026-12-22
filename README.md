@@ -276,9 +276,10 @@ Navidrome stops any plugin call after 30 seconds, so the scheduled run only
 queues work. A task queue (one job at a time, two retries a minute apart)
 then runs one small job per step for each user in `users`:
 
-1. **plays**: count the user's scrobbles from the last 365 days (at most
-   50,000); keep the 200 most played and every track played in the last 28
-   days.
+1. **plays**: count every scrobble of the user's from the last 365 days, one
+   page of 5,000 (Navidrome's largest) per job, queuing the next page until
+   the year is read; then keep the 200 most played and every track played in
+   the last 28 days.
 2. **describe**: describe those tracks through the matcher.
 3. **generate**: one job per enabled playlist type, so each Nomarr call stays
    short. Each sends the top 200 as `top_plays` to
