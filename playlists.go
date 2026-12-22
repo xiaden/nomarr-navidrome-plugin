@@ -21,24 +21,27 @@ const (
 	// "The maximum value (and default) ... is 5000"). One page is read per
 	// queued plays job, so the whole history window is counted in bounded steps.
 	scrobblePage = 5000
-	maxTopPlays  = 200 // Nomarr's pp_top_n default
+	// Nomarr's fixed limits for /playlist/generate: at most maxTopPlays plays,
+	// each played at least minPlayCount times in the window.
+	maxTopPlays  = 200
+	minPlayCount = 3
 	matchBatch   = 200
 )
 
-// trackPlay is one entry of top_plays: a played track and how often.
+// trackPlay is one entry of plays: a played track, how often and when last.
 type trackPlay struct {
-	Track      songDescriptor `json:"track"`
-	Playcount  int            `json:"playcount"`
-	LastPlayed *int64         `json:"last_played,omitempty"`
+	Track      playedTrack `json:"track"`
+	Playcount  int         `json:"playcount"`
+	LastPlayed int64       `json:"last_played"` // unix seconds
 }
 
 type generateRequest struct {
 	UserID            string      `json:"user_id"`
-	TopPlays          []trackPlay `json:"top_plays"`
-	EnabledTypes      []string    `json:"enabled_types,omitempty"`
+	PlaylistType      string      `json:"playlist_type"`
+	Plays             []trackPlay `json:"plays"`
 	MaxSongs          *int        `json:"max_songs,omitempty"`
 	MinSongs          *int        `json:"min_songs,omitempty"`
-	MaxGenrePlaylists *int        `json:"max_genre_playlists,omitempty"`
+	MaxGenrePlaylists *int        `json:"max_genre_playlists,omitempty"` // genre only
 }
 
 type generatedPlaylist struct {
@@ -48,9 +51,10 @@ type generatedPlaylist struct {
 }
 
 type generateResponse struct {
-	Status    string              `json:"status"`
-	Message   string              `json:"message"`
-	Playlists []generatedPlaylist `json:"playlists"`
+	Status       string              `json:"status"`
+	Message      string              `json:"message"`
+	Playlists    []generatedPlaylist `json:"playlists"`
+	MissingSongs int                 `json:"missing_songs"` // plays Nomarr could not find
 }
 
 var (
@@ -117,16 +121,17 @@ func rankPlays(stats map[string]*playStat) []playStat {
 	return out
 }
 
-// topPlays is the most played described tracks, for playlist generation.
+// topPlays is what Nomarr takes for playlist generation: the most played
+// described tracks among the top maxTopPlays, each played at least
+// minPlayCount times, most played first.
 func topPlays(stats []playStat, described map[string]songDescriptor) []trackPlay {
 	plays := make([]trackPlay, 0, maxTopPlays)
 	for i, st := range stats {
-		if i >= maxTopPlays {
-			break
+		if i >= maxTopPlays || st.Count < minPlayCount {
+			break // ranked by count, so no later track qualifies
 		}
 		if d, ok := described[st.ID]; ok {
-			last := st.Last
-			plays = append(plays, trackPlay{Track: d, Playcount: st.Count, LastPlayed: &last})
+			plays = append(plays, trackPlay{Track: playedFromDescriptor(d), Playcount: st.Count, LastPlayed: st.Last})
 		}
 	}
 	return plays

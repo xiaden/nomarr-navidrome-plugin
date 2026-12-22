@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -30,10 +31,11 @@ var baseConfig = map[string]string{
 type fakeKV map[string][]byte
 
 func withKV(t *testing.T, kv fakeKV) {
-	oldGet, oldSet := kvGet, kvSet
+	oldGet, oldSet, oldDel := kvGet, kvSet, kvDelete
 	kvGet = func(k string) ([]byte, bool, error) { v, ok := kv[k]; return v, ok, nil }
 	kvSet = func(k string, v []byte) error { kv[k] = v; return nil }
-	t.Cleanup(func() { kvGet, kvSet = oldGet, oldSet })
+	kvDelete = func(k string) error { delete(kv, k); return nil }
+	t.Cleanup(func() { kvGet, kvSet, kvDelete = oldGet, oldSet, oldDel })
 }
 
 // enrolledKV holds credentials from an earlier enrolment.
@@ -236,7 +238,7 @@ func TestPlaysJobCountsEveryPageInBoundedSteps(t *testing.T) {
 		return page, &host.ScrobbleOptions{FromTimestamp: o.FromTimestamp, Descending: true, Offset: calls * 2, MaxItems: o.MaxItems}, nil
 	}
 	q := fakeQueue(t)
-	if err := enqueue(job{Kind: "plays", User: userConfig{Username: "ann", Moods: []string{}, EnabledTypes: []string{}}}); err != nil {
+	if err := enqueue(job{Kind: "plays", User: userConfig{Username: "ann", Moods: []string{}, EnabledTypes: []string{}}, Start: true}); err != nil {
 		t.Fatal(err)
 	}
 	var plays []job
@@ -267,23 +269,105 @@ func TestPlaysJobCountsEveryPageInBoundedSteps(t *testing.T) {
 	}
 }
 
-// REQ 30 s limit / task payload: the counts carried between plays steps for a
-// heavy year (20,000 distinct tracks, each played often) fit Navidrome's 1 MB
-// task payload limit.
-func TestPlayCountsFitTheTaskPayload(t *testing.T) {
-	counted := make(map[string]*playStat, 20000)
-	for i := 0; i < 20000; i++ {
-		counted[fmt.Sprintf("%022d", i)] = &playStat{Count: 999, Last: 1797000000}
+// REQ 30 s limit / task payload: a heavy year (20,000 distinct tracks) is
+// counted in the KV store, so the task payload between plays steps holds no
+// counts and stays the same size however many tracks were played.
+func TestPlayCountsStayOutOfTheTaskPayload(t *testing.T) {
+	enrolledConfig(t)
+	kv := enrolledKV()
+	withKV(t, kv)
+	old := scrobblesFunc
+	t.Cleanup(func() { scrobblesFunc = old })
+	calls := 0
+	scrobblesFunc = func(_ string, o host.ScrobbleOptions) ([]host.ScrobbleRef, *host.ScrobbleOptions, error) {
+		page := make([]host.ScrobbleRef, scrobblePage)
+		for i := range page {
+			page[i] = host.ScrobbleRef{MediaFileID: fmt.Sprintf("%022d", calls*scrobblePage+i), SubmissionTime: 1797000000}
+		}
+		calls++
+		if calls == 4 {
+			return page, nil, nil
+		}
+		return page, &host.ScrobbleOptions{FromTimestamp: o.FromTimestamp, Descending: true, Offset: calls * scrobblePage}, nil
 	}
-	from := int64(1765000000)
-	raw, err := json.Marshal(job{Kind: "plays", User: userConfig{Username: "ann"}, Counted: counted,
-		Cursor: &host.ScrobbleOptions{FromTimestamp: &from, Descending: true, MaxItems: scrobblePage, Offset: 900000}})
-	if err != nil {
+	q := fakeQueue(t)
+	if err := enqueue(job{Kind: "plays", User: userConfig{Username: "ann"}, Start: true}); err != nil {
 		t.Fatal(err)
 	}
-	if len(raw) >= 1<<20 {
-		t.Fatalf("payload %d bytes", len(raw))
+	first := len((*q)[0])
+	for i := 0; i < 3; i++ {
+		next := (*q)[0]
+		*q = (*q)[1:]
+		if _, err := runJob(next); err != nil {
+			t.Fatal(err)
+		}
+		if len((*q)[0]) > first {
+			t.Fatalf("step %d payload %d bytes, first %d", i, len((*q)[0]), first)
+		}
 	}
+	if raw := kv[playCountKey("ann")]; len(raw) < 15000*22 {
+		t.Fatalf("count in KV %d bytes", len(raw))
+	}
+	next := (*q)[0]
+	*q = (*q)[1:]
+	if _, err := runJob(next); err != nil {
+		t.Fatal(err)
+	}
+	if _, left := kv[playCountKey("ann")]; left {
+		t.Fatal("play count left in the KV store after ranking")
+	}
+}
+
+// REQ every play counted once: a plays step that is retried after it saved
+// its count reads the next page, not the same page again.
+func TestRetriedPlaysStepNeverCountsAPageTwice(t *testing.T) {
+	enrolledConfig(t)
+	kv := enrolledKV()
+	withKV(t, kv)
+	old := scrobblesFunc
+	t.Cleanup(func() { scrobblesFunc = old })
+	scrobblesFunc = func(_ string, o host.ScrobbleOptions) ([]host.ScrobbleRef, *host.ScrobbleOptions, error) {
+		if o.Offset == 0 {
+			return []host.ScrobbleRef{{MediaFileID: "a", SubmissionTime: 20}}, &host.ScrobbleOptions{FromTimestamp: o.FromTimestamp, Descending: true, Offset: 1}, nil
+		}
+		return []host.ScrobbleRef{{MediaFileID: "a", SubmissionTime: 10}}, nil, nil
+	}
+	oldEnq := enqueueFunc
+	t.Cleanup(func() { enqueueFunc = oldEnq })
+	fail := true
+	var q [][]byte
+	enqueueFunc = func(_ string, payload []byte) (string, error) {
+		if fail {
+			fail = false
+			return "", fmt.Errorf("queue down")
+		}
+		q = append(q, payload)
+		return "t", nil
+	}
+	start, _ := json.Marshal(job{Kind: "plays", User: userConfig{Username: "ann"}, Start: true})
+	if _, err := runJob(start); err == nil {
+		t.Fatal("want the queue error, so the queue retries")
+	}
+	if _, err := runJob(start); err != nil { // the queue's retry of the same payload
+		t.Fatal(err)
+	}
+	// Start resets the count: a retried first step counts page one once.
+	for len(q) > 0 {
+		var j job
+		_ = json.Unmarshal(q[0], &j)
+		next := q[0]
+		q = q[1:]
+		if j.Kind == "describe" {
+			if len(j.Stats) != 1 || j.Stats[0].Count != 2 {
+				t.Fatalf("%+v", j.Stats)
+			}
+			return
+		}
+		if _, err := runJob(next); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Fatal("no describe job")
 }
 
 // REQ playlists: only the user's own playlists are updated; a same-named
@@ -344,11 +428,12 @@ func TestGenerateForUserFlow(t *testing.T) {
 	oldS, oldSub := scrobblesFunc, subsonicFunc
 	t.Cleanup(func() { scrobblesFunc, subsonicFunc = oldS, oldSub })
 	scrobblesFunc = func(string, host.ScrobbleOptions) ([]host.ScrobbleRef, *host.ScrobbleOptions, error) {
-		return []host.ScrobbleRef{{MediaFileID: "p1", SubmissionTime: 100}, {MediaFileID: "p1", SubmissionTime: 200}}, nil, nil
+		return []host.ScrobbleRef{{MediaFileID: "p1", SubmissionTime: 100}, {MediaFileID: "p1", SubmissionTime: 150},
+			{MediaFileID: "p1", SubmissionTime: 200}}, nil, nil
 	}
 	withMatch(t, func(refs []types.SongRef, o host.MatchOptions) ([]*types.Track, error) {
 		if o.Username == "" { // describing played tracks
-			return []*types.Track{{ID: "p1", Title: "Played", Artist: "A", Album: "X", Duration: 100}}, nil
+			return []*types.Track{{ID: "p1", Title: "Played", Artist: "A", Album: "X", Duration: 100, Year: 1999}}, nil
 		}
 		if o.Username != "ann" {
 			t.Fatalf("scoped match for %q", o.Username)
@@ -356,8 +441,10 @@ func TestGenerateForUserFlow(t *testing.T) {
 		return []*types.Track{{ID: "n1"}, nil, {ID: "n1"}}, nil
 	})
 	var gen generateRequest
+	var body map[string]any
 	withSend(t, func(r host.HTTPRequest) (*host.HTTPResponse, error) {
 		_ = json.Unmarshal(r.Body, &gen)
+		_ = json.Unmarshal(r.Body, &body)
 		return jsonResp(200, generateResponse{Status: "ok", Playlists: []generatedPlaylist{
 			{PlaylistName: "Discovery", Songs: []songDescriptor{{Title: "S1", Artist: "A"}, {Title: "S2", Artist: "A"}, {Title: "S1", Artist: "A"}}},
 		}}), nil
@@ -377,11 +464,19 @@ func TestGenerateForUserFlow(t *testing.T) {
 	if kinds := strings.Join(drain(t, q), ","); kinds != "plays,describe,generate,write,cleanup,commit" {
 		t.Fatalf("jobs: %s", kinds)
 	}
-	if len(gen.EnabledTypes) != 1 || gen.EnabledTypes[0] != "genre" {
-		t.Fatalf("one type per generate call: %v", gen.EnabledTypes)
+	if gen.PlaylistType != "genre" {
+		t.Fatalf("one type per generate call: %q", gen.PlaylistType)
 	}
-	if len(gen.TopPlays) != 1 || gen.TopPlays[0].Playcount != 2 || gen.TopPlays[0].Track.Title != "Played" || *gen.TopPlays[0].LastPlayed != 200 {
-		t.Fatalf("top_plays: %+v", gen.TopPlays)
+	if len(gen.Plays) != 1 || gen.Plays[0].Playcount != 3 || gen.Plays[0].Track.Title != "Played" || gen.Plays[0].LastPlayed != 200 {
+		t.Fatalf("plays: %+v", gen.Plays)
+	}
+	// Nomarr gets only the fields it reads (agreed request shape).
+	if keys := sortedKeys(body); keys != "playlist_type,plays,user_id" {
+		t.Fatalf("request keys %s", keys)
+	}
+	track := body["plays"].([]any)[0].(map[string]any)["track"].(map[string]any)
+	if keys := sortedKeys(track); keys != "album,album_artist,artist,disc_number,duration_ms,title,track_number" {
+		t.Fatalf("played track keys %s", keys)
 	}
 	create, _ := url.Parse(calls[len(calls)-1])
 	cq := create.Query()
@@ -555,6 +650,53 @@ func TestMoodHistoryCoversRecentAndTop(t *testing.T) {
 	}
 }
 
+// REQ generate request: Nomarr takes at most 200 plays, each played at least
+// 3 times; the plugin sends no play it would drop.
+func TestTopPlaysOnlyWhatNomarrTakes(t *testing.T) {
+	stats := []playStat{{ID: "a", Count: 5, Last: 9}, {ID: "b", Count: minPlayCount}, {ID: "c", Count: minPlayCount - 1}}
+	described := map[string]songDescriptor{"a": {Title: "a"}, "b": {Title: "b"}, "c": {Title: "c"}}
+	got := topPlays(stats, described)
+	if len(got) != 2 || got[0].Track.Title != "a" || got[0].LastPlayed != 9 || got[1].Track.Title != "b" {
+		t.Fatalf("%+v", got)
+	}
+}
+
+// REQ generate request: the genre cap goes only with the genre type (Nomarr
+// answers 422 for it with any other type).
+func TestGenreCapOnlyWithGenreType(t *testing.T) {
+	cfg := enrolledConfig(t)
+	cap := 4
+	var bodies []map[string]any
+	withSend(t, func(r host.HTTPRequest) (*host.HTTPResponse, error) {
+		var b map[string]any
+		_ = json.Unmarshal(r.Body, &b)
+		bodies = append(bodies, b)
+		return jsonResp(200, generateResponse{Status: "no_data"}), nil
+	})
+	fakeQueue(t)
+	u := userConfig{Username: "ann", MaxGenrePlaylists: &cap}
+	for _, typ := range []string{"familiar", "genre"} {
+		if _, err := generateJob(cfg, job{Kind: "generate", User: u, Type: typ}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, set := bodies[0]["max_genre_playlists"]; set {
+		t.Fatal("genre cap sent with familiar")
+	}
+	if bodies[1]["max_genre_playlists"] != float64(4) {
+		t.Fatalf("genre call: %v", bodies[1])
+	}
+}
+
+func sortedKeys(m map[string]any) string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return strings.Join(keys, ",")
+}
+
 // REQ jobs: a failed write is returned as an error so the queue retries it;
 // an unreadable job is dropped instead of retried forever.
 func TestJobFailuresRetryOrDrop(t *testing.T) {
@@ -677,7 +819,7 @@ func TestUntickedTypesMeanNone(t *testing.T) {
 	oldS := scrobblesFunc
 	t.Cleanup(func() { scrobblesFunc = oldS })
 	scrobblesFunc = func(string, host.ScrobbleOptions) ([]host.ScrobbleRef, *host.ScrobbleOptions, error) {
-		return []host.ScrobbleRef{{MediaFileID: "p1", SubmissionTime: 100}}, nil, nil
+		return []host.ScrobbleRef{{MediaFileID: "p1", SubmissionTime: 100}, {MediaFileID: "p1", SubmissionTime: 101}, {MediaFileID: "p1", SubmissionTime: 102}}, nil, nil
 	}
 	withMatch(t, func(refs []types.SongRef, o host.MatchOptions) ([]*types.Track, error) {
 		return []*types.Track{{ID: "p1", Title: "Played", Artist: "A", Album: "X", Duration: 100}}, nil
@@ -714,5 +856,30 @@ func TestUntickedTypesMeanNone(t *testing.T) {
 		if tc.name == "all unticked" && count(kinds, "cleanup") != 0 {
 			t.Fatalf("all unticked: a genre cleanup ran (%v)", kinds)
 		}
+	}
+}
+
+// REQ generate request: a user with no track played minPlayCount times gets
+// no generate call (Nomarr would take none of the plays) but still gets
+// mood mixes from the recent plays.
+func TestFewPlaysStillMakeMoodMixes(t *testing.T) {
+	enrolledConfig(t)
+	oldS := scrobblesFunc
+	t.Cleanup(func() { scrobblesFunc = oldS })
+	scrobblesFunc = func(string, host.ScrobbleOptions) ([]host.ScrobbleRef, *host.ScrobbleOptions, error) {
+		return []host.ScrobbleRef{{MediaFileID: "p1", SubmissionTime: nowFunc().Unix()}}, nil, nil
+	}
+	withMatch(t, func(refs []types.SongRef, o host.MatchOptions) ([]*types.Track, error) {
+		return []*types.Track{{ID: "p1", Title: "Played", Artist: "A"}}, nil
+	})
+	withSend(t, func(r host.HTTPRequest) (*host.HTTPResponse, error) {
+		return jsonResp(404, map[string]string{"detail": "no carrier"}), nil
+	})
+	q := fakeQueue(t)
+	if err := enqueue(job{Kind: "plays", User: userConfig{Username: "ann", Moods: []string{"happy"}}, Start: true}); err != nil {
+		t.Fatal(err)
+	}
+	if kinds := strings.Join(drain(t, q), ","); kinds != "plays,describe,mood" {
+		t.Fatalf("jobs: %s", kinds)
 	}
 }

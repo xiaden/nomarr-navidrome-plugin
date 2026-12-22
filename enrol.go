@@ -47,8 +47,9 @@ type enrolResponse struct {
 
 // KV access; tests swap these.
 var (
-	kvGet = host.KVStoreGet
-	kvSet = host.KVStoreSet
+	kvGet    = host.KVStoreGet
+	kvSet    = host.KVStoreSet
+	kvDelete = host.KVStoreDelete
 )
 
 func codeHash(code string) string {

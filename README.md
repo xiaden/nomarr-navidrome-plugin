@@ -226,7 +226,7 @@ reason on the plugin's page.
 | `matcher` + `library` | Turning Nomarr's title/artist/album/duration descriptors into songs in your library, and describing played songs to Nomarr. |
 | `subsonicapi` + `users` | As each configured user: `getPlaylists` (find playlists the user owns), `createPlaylist` (create one, or replace its songs) and `deletePlaylist` (only genre mixes the plugin wrote and Nomarr no longer returns). No other Subsonic call. |
 | `scheduler`, `taskqueue` | The nightly run, and one small job at a time after it. |
-| `kvstore` | The plugin's Nomarr credential and its record of the genre mixes it wrote. |
+| `kvstore` | The plugin's Nomarr credential, its record of the genre mixes it wrote, and each user's play count while the nightly run reads it (up to 32 MB). |
 
 ## Nomarr endpoints
 
@@ -241,7 +241,7 @@ are never followed.
 | --- | --- | --- |
 | `/api/v1/navidrome/enroll` | Once, to trade the enrolment code for a credential (sent without one). | 30 s, 2 |
 | `/api/v1/navidrome/similar-track` | Each Instant Mix: the seed song's descriptor. | 30 s, 1 |
-| `/api/v1/navidrome/playlist/generate` | Each night, once per user and playlist type: the user's 200 most played songs. | 25 s, 1 (the job queue retries twice, a minute apart) |
+| `/api/v1/navidrome/playlist/generate` | Each night, once per user and playlist type: the user's 200 most played songs played at least 3 times in the year (`plays`, title/artist/album/album artist/duration/track/disc, play count, last play). | 25 s, 1 (the job queue retries twice, a minute apart) |
 | `/api/v1/navidrome/mood-mix` | Each night, once per user and mood: the user's recent play history (`history`). | 20 s, 1 (same job retries) |
 
 Not used by the plugin:
@@ -279,13 +279,20 @@ then runs one small job per step for each user in `users`:
 1. **plays**: count every scrobble of the user's from the last 365 days, one
    page of 5,000 (Navidrome's largest) per job, queuing the next page until
    the year is read; then keep the 200 most played and every track played in
-   the last 28 days.
+   the last 28 days. Each page is one indexed read on Navidrome (by user and
+   time, resuming from the last page's timestamp), so a page costs the same
+   however deep into the year it is, and a 50,000-play year is 10 jobs. The
+   count so far is kept in the plugin's KV store between jobs, not in the job
+   itself, so it is not limited by the 1 MB task size; it is deleted once the
+   year is ranked.
 2. **describe**: describe those tracks through the matcher.
 3. **generate**: one job per enabled playlist type, so each Nomarr call stays
-   short. Each sends the top 200 as `top_plays` to
-   `POST /api/v1/navidrome/playlist/generate` with that single type (25 s
-   timeout). Nomarr resolves each descriptor to its own track and drops the
-   ones it cannot place. Each returned playlist gets a **write** job; after the
+   short. Each sends the top 200 played at least 3 times (Nomarr's fixed
+   limits) as `plays` to `POST /api/v1/navidrome/playlist/generate` with that
+   single `playlist_type` (25 s timeout); a user with no such track gets no
+   personal playlists, only mood mixes. Nomarr resolves each played track to
+   its own song and reports how many it could not find (`missing_songs`, in
+   the log). Each returned playlist gets a **write** job; after the
    genre call, a **cleanup** job runs. **describe** also queues one **mood** job
    per mood.
 4. **write**: match the playlist against the library as that user, so only
