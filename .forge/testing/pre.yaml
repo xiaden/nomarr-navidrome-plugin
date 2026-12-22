@@ -1,0 +1,15 @@
+schema_version: 1
+kind: checks
+checks:
+  - name: go-test
+    application: command
+    version: '1'
+    target: {kind: repository, workdir: .}
+    selection:
+      command: [sh, -euc, 'export GOFLAGS=-mod=readonly GOTOOLCHAIN=local; go vet ./... && GOOS=wasip1 GOARCH=wasm go vet ./... && go test -count=1 ./...']
+    stop_on_failure: true
+    required: true
+    publish_results: true
+    environment:
+      provider: image
+      image: golang:1.25.5-bookworm@sha256:d9132cce84391efab786495288756d60e1da215b1f94e87860aeefc3d4c45b6d
