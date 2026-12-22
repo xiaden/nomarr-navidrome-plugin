@@ -20,7 +20,7 @@ import (
 	"github.com/navidrome/navidrome/plugins/pdk/go/taskworker"
 )
 
-var pluginVersion = "0.12.1" // set at build time with -ldflags "-X main.pluginVersion=..." when built by Mana
+var pluginVersion = "0.13.0" // set at build time with -ldflags "-X main.pluginVersion=..." when built by Mana
 
 type nomarrPlugin struct{}
 

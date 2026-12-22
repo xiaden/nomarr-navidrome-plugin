@@ -20,6 +20,23 @@ type songDescriptor struct {
 	Score         float64 `json:"score,omitempty"`
 }
 
+// playedTrack is a played track as Nomarr's matcher reads it: the fields it
+// compares, and nothing else (Nomarr's PlayedTrack).
+type playedTrack struct {
+	Title       string `json:"title"`
+	Artist      string `json:"artist"`
+	Album       string `json:"album"`
+	AlbumArtist string `json:"album_artist"`
+	DurationMs  *int   `json:"duration_ms"`
+	TrackNumber *int   `json:"track_number"`
+	DiscNumber  *int   `json:"disc_number"`
+}
+
+func playedFromDescriptor(d songDescriptor) playedTrack {
+	return playedTrack{Title: d.Title, Artist: d.Artist, Album: d.Album, AlbumArtist: d.AlbumArtist,
+		DurationMs: d.DurationMs, TrackNumber: d.TrackNumber, DiscNumber: d.DiscNumber}
+}
+
 func positive(v int32) *int {
 	if v <= 0 {
 		return nil

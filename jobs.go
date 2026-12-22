@@ -57,17 +57,15 @@ type job struct {
 	Type    string           `json:"type,omitempty"` // generate: the one playlist type asked for
 
 	Stats []playStat `json:"stats,omitempty"`
-	// plays: the next scrobble page to read, the per-track counts so far and
-	// the mood window's start, carried from step to step.
-	Cursor     *host.ScrobbleOptions     `json:"cursor,omitempty"`
-	Counted    map[string]*playStat      `json:"counted,omitempty"`
-	RecentFrom int64                     `json:"recent_from,omitempty"`
-	Described  map[string]songDescriptor `json:"described,omitempty"`
-	Offset     int                       `json:"offset,omitempty"`
-	IDs        []string                  `json:"ids,omitempty"`
-	Unmatched  int                       `json:"unmatched,omitempty"`
-	Genre      []string                  `json:"genre,omitempty"`
-	Keep       []string                  `json:"keep,omitempty"`
+	// plays: set on the first step of a night's count, which starts afresh.
+	// The count itself lives in the KV store (playCount), not in the payload.
+	Start     bool                      `json:"start,omitempty"`
+	Described map[string]songDescriptor `json:"described,omitempty"`
+	Offset    int                       `json:"offset,omitempty"`
+	IDs       []string                  `json:"ids,omitempty"`
+	Unmatched int                       `json:"unmatched,omitempty"`
+	Genre     []string                  `json:"genre,omitempty"`
+	Keep      []string                  `json:"keep,omitempty"`
 }
 
 func enqueue(j job) error {
@@ -97,7 +95,7 @@ func enqueueUserJobs() error {
 	}
 	var errs []error
 	for _, u := range users {
-		if err := enqueue(job{Kind: "plays", User: u}); err != nil {
+		if err := enqueue(job{Kind: "plays", User: u, Start: true}); err != nil {
 			errs = append(errs, fmt.Errorf("user %s: %w", u.Username, err))
 		}
 	}
@@ -151,25 +149,59 @@ func runJob(payload []byte) (string, error) {
 	return "dropped", nil
 }
 
+// playCount is a user's count in progress: the next scrobble page to read,
+// the per-track counts so far and the mood window's start. It is kept in the
+// KV store, not the task payload, so the payload stays the same size however
+// many distinct tracks the user played (the payload is capped at 1 MB).
+type playCount struct {
+	Cursor     host.ScrobbleOptions `json:"cursor"`
+	Counted    map[string]*playStat `json:"counted"`
+	RecentFrom int64                `json:"recent_from"`
+}
+
+func playCountKey(username string) string { return "plays/" + username }
+
 // playsJob counts one page of the user's play history per run and queues
-// itself until the history window is read, then ranks the tracks.
+// itself until the history window is read, then ranks the tracks. The count
+// is saved before the next step is queued, so a retried step reads the page
+// after the last one saved and never counts a page twice.
 func playsJob(j job) (string, error) {
-	if j.Cursor == nil {
-		from := nowFunc().Add(-historyWindow).Unix()
-		j.Cursor = &host.ScrobbleOptions{FromTimestamp: &from, Descending: true, MaxItems: scrobblePage}
-		j.Counted = map[string]*playStat{}
-		j.RecentFrom = nowFunc().Add(-moodRecentWindow).Unix()
+	key := playCountKey(j.User.Username)
+	var pc playCount
+	raw, found, err := kvGet(key)
+	if err != nil {
+		return "", fmt.Errorf("reading the play count: %w", err)
 	}
-	next, n, err := countPlayPage(j.User.Username, *j.Cursor, j.RecentFrom, j.Counted)
+	if j.Start || !found {
+		from := nowFunc().Add(-historyWindow).Unix()
+		pc = playCount{
+			Cursor:     host.ScrobbleOptions{FromTimestamp: &from, Descending: true, MaxItems: scrobblePage},
+			Counted:    map[string]*playStat{},
+			RecentFrom: nowFunc().Add(-moodRecentWindow).Unix(),
+		}
+	} else if err := json.Unmarshal(raw, &pc); err != nil {
+		return "", fmt.Errorf("reading the play count: %w", err)
+	}
+	next, n, err := countPlayPage(j.User.Username, pc.Cursor, pc.RecentFrom, pc.Counted)
 	if err != nil {
 		return "", err
 	}
 	if next != nil {
 		next.MaxItems = scrobblePage
-		j.Cursor = next
-		return fmt.Sprintf("counted %d plays", n), enqueue(j)
+		pc.Cursor = *next
+		out, err := json.Marshal(pc)
+		if err != nil {
+			return "", err
+		}
+		if err := kvSet(key, out); err != nil {
+			return "", fmt.Errorf("saving the play count: %w", err)
+		}
+		return fmt.Sprintf("counted %d plays", n), enqueue(job{Kind: "plays", User: j.User})
 	}
-	stats := rankPlays(j.Counted)
+	stats := rankPlays(pc.Counted)
+	if err := kvDelete(key); err != nil {
+		logf(pdk.LogWarn, "user %s: could not clear the play count: %v", j.User.Username, err)
+	}
 	// Only the top 200 and recently played tracks are ever described.
 	kept := make([]playStat, 0, maxTopPlays)
 	for i, st := range stats {
@@ -206,28 +238,35 @@ func describeJob(j job) (string, error) {
 		return fmt.Sprintf("described %d of %d", next, len(refs)), enqueue(j)
 	}
 	plays := topPlays(j.Stats, j.Described)
-	if len(plays) == 0 {
-		logf(pdk.LogInfo, "user %s: none of the played tracks are still in the library, skipping", j.User.Username)
-		return "no plays", nil
-	}
 	// One generate call per playlist type keeps each Nomarr call short enough
 	// for the 30 s limit; mood jobs follow.
 	types := j.User.EnabledTypes
 	if types == nil { // unset: every type. An empty list (all unticked) means none, as for moods.
 		types = allPlaylistTypes
 	}
+	if len(plays) == 0 {
+		// Nomarr takes only tracks played minPlayCount times; mood mixes
+		// still run on the recent plays.
+		logf(pdk.LogInfo, "user %s: no track in the library played %d times, no personal playlists", j.User.Username, minPlayCount)
+		types = nil
+	}
+	history := moodHistory(j.Stats, j.Described)
+	moods := userMoods(j.User)
+	if len(history) == 0 {
+		logf(pdk.LogInfo, "user %s: none of the played tracks are still in the library, skipping", j.User.Username)
+		moods = nil
+	}
 	for _, t := range types {
 		if err := enqueue(job{Kind: "generate", User: j.User, Type: t, Plays: plays}); err != nil {
 			return "", err
 		}
 	}
-	history := moodHistory(j.Stats, j.Described)
-	for _, mood := range userMoods(j.User) {
+	for _, mood := range moods {
 		if err := enqueue(job{Kind: "mood", User: j.User, Mood: mood, History: history}); err != nil {
 			return "", err
 		}
 	}
-	return fmt.Sprintf("queued %d generate, %d mood", len(types), len(userMoods(j.User))), nil
+	return fmt.Sprintf("queued %d generate, %d mood", len(types), len(moods)), nil
 }
 
 var allPlaylistTypes = []string{"familiar", "discovery", "hidden_gems", "universal", "genre"}
@@ -235,14 +274,17 @@ var allPlaylistTypes = []string{"familiar", "discovery", "hidden_gems", "univers
 func generateJob(cfg pluginConfig, j job) (string, error) {
 	user := j.User
 	var resp generateResponse
-	err := postJSON(cfg, "/api/v1/navidrome/playlist/generate", generateRequest{
-		UserID:            user.Username,
-		TopPlays:          j.Plays,
-		EnabledTypes:      []string{j.Type},
-		MaxSongs:          user.MaxSongs,
-		MinSongs:          user.MinSongs,
-		MaxGenrePlaylists: user.MaxGenrePlaylists,
-	}, &resp, generateTimeout, generateAttempts)
+	req := generateRequest{
+		UserID:       user.Username,
+		PlaylistType: j.Type,
+		Plays:        j.Plays,
+		MaxSongs:     user.MaxSongs,
+		MinSongs:     user.MinSongs,
+	}
+	if j.Type == "genre" { // Nomarr refuses the genre cap for any other type
+		req.MaxGenrePlaylists = user.MaxGenrePlaylists
+	}
+	err := postJSON(cfg, "/api/v1/navidrome/playlist/generate", req, &resp, generateTimeout, generateAttempts)
 	if err != nil {
 		return "", err
 	}
@@ -270,7 +312,8 @@ func generateJob(cfg pluginConfig, j job) (string, error) {
 	} else {
 		logf(pdk.LogInfo, "user %s: nomarr status %q: %s", user.Username, resp.Status, resp.Message)
 	}
-	logf(pdk.LogInfo, "user %s, %s: queued %d playlists (from %d plays)", user.Username, j.Type, queued, len(j.Plays))
+	logf(pdk.LogInfo, "user %s, %s: queued %d playlists (from %d plays, %d not found in Nomarr)",
+		user.Username, j.Type, queued, len(j.Plays), resp.MissingSongs)
 	return fmt.Sprintf("queued %d", queued), nil
 }
 

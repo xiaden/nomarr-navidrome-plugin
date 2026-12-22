@@ -35,9 +35,9 @@ type moodRequest struct {
 // that carry the mood, weights recent ones (PlayTimes, last four weeks) and
 // falls back to the year's Playcount (see the README).
 type historyEntry struct {
-	Track     songDescriptor `json:"track"`
-	PlayTimes []int64        `json:"play_times"`
-	Playcount int            `json:"playcount"`
+	Track     playedTrack `json:"track"`
+	PlayTimes []int64     `json:"play_times"`
+	Playcount int         `json:"playcount"`
 }
 
 type moodResponse struct {
@@ -66,7 +66,7 @@ func moodHistory(stats []playStat, described map[string]songDescriptor) []histor
 		if times == nil {
 			times = []int64{}
 		}
-		out = append(out, historyEntry{Track: d, PlayTimes: times, Playcount: st.Count})
+		out = append(out, historyEntry{Track: playedFromDescriptor(d), PlayTimes: times, Playcount: st.Count})
 	}
 	return out
 }
