@@ -247,9 +247,7 @@ func describeJob(j job) (string, error) {
 		types = allPlaylistTypes
 	}
 	if len(plays) == 0 {
-		// Nomarr takes only tracks played minPlayCount times; mood mixes
-		// still run on the recent plays.
-		logf(pdk.LogInfo, "user %s: no track in the library played %d times, no personal playlists", j.User.Username, minPlayCount)
+		logf(pdk.LogInfo, "user %s: none of the top played tracks are still in the library, no personal playlists", j.User.Username)
 		types = nil
 	}
 	history := moodHistory(j.Stats, j.Described)

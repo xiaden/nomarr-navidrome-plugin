@@ -247,7 +247,7 @@ are never followed.
 | --- | --- | --- |
 | `/api/v1/navidrome/enroll` | Once, to trade the enrolment code for a credential (sent without one). | 30 s, 2 |
 | `/api/v1/navidrome/similar-track` | Each Instant Mix: the seed song's descriptor. | 30 s, 1 |
-| `/api/v1/navidrome/playlist/generate` | Each night, once per user and playlist type: the user's 200 most played songs played at least 3 times in the year (`plays`, title/artist/album/album artist/duration/track/disc, play count, last play). | 25 s, 1 (the job queue retries twice, a minute apart) |
+| `/api/v1/navidrome/playlist/generate` | Each night, once per user and playlist type: the user's 200 most played songs of the year (`plays`, title/artist/album/album artist/duration/track/disc, play count, last play). | 25 s, 1 (the job queue retries twice, a minute apart) |
 | `/api/v1/navidrome/mood-mix` | Each night, once per user and mood: the user's recent play history (`history`). | 20 s, 1 (same job retries) |
 
 Not used by the plugin:
@@ -293,10 +293,10 @@ then runs one small job per step for each user in `users`:
    year is ranked.
 2. **describe**: describe those tracks through the matcher.
 3. **generate**: one job per enabled playlist type, so each Nomarr call stays
-   short. Each sends the top 200 played at least 3 times (Nomarr's fixed
-   limits) as `plays` to `POST /api/v1/navidrome/playlist/generate` with that
-   single `playlist_type` (25 s timeout); a user with no such track gets no
-   personal playlists, only mood mixes. Nomarr resolves each played track to
+   short. Each sends the top 200 (Nomarr's fixed limit) as `plays` to
+   `POST /api/v1/navidrome/playlist/generate` with that single
+   `playlist_type` (25 s timeout). Nomarr builds the user's taste from all of
+   them and counts a track as already played from 3 plays. Nomarr resolves each played track to
    its own song and reports how many it could not find (`missing_songs`, in
    the log). Each returned playlist gets a **write** job; after the
    genre call, a **cleanup** job runs. **describe** also queues one **mood** job

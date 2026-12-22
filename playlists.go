@@ -21,11 +21,11 @@ const (
 	// "The maximum value (and default) ... is 5000"). One page is read per
 	// queued plays job, so the whole history window is counted in bounded steps.
 	scrobblePage = 5000
-	// Nomarr's fixed limits for /playlist/generate: at most maxTopPlays plays,
-	// each played at least minPlayCount times in the window.
-	maxTopPlays  = 200
-	minPlayCount = 3
-	matchBatch   = 200
+	// maxTopPlays is Nomarr's fixed limit on plays per /playlist/generate:
+	// its taste profile is built from all of them, however often each was
+	// played (Nomarr itself treats only tracks played 3+ times as "played").
+	maxTopPlays = 200
+	matchBatch  = 200
 )
 
 // trackPlay is one entry of plays: a played track, how often and when last.
@@ -121,14 +121,13 @@ func rankPlays(stats map[string]*playStat) []playStat {
 	return out
 }
 
-// topPlays is what Nomarr takes for playlist generation: the most played
-// described tracks among the top maxTopPlays, each played at least
-// minPlayCount times, most played first.
+// topPlays is what Nomarr takes for playlist generation: the described
+// tracks among the top maxTopPlays, most played first.
 func topPlays(stats []playStat, described map[string]songDescriptor) []trackPlay {
 	plays := make([]trackPlay, 0, maxTopPlays)
 	for i, st := range stats {
-		if i >= maxTopPlays || st.Count < minPlayCount {
-			break // ranked by count, so no later track qualifies
+		if i >= maxTopPlays {
+			break
 		}
 		if d, ok := described[st.ID]; ok {
 			plays = append(plays, trackPlay{Track: playedFromDescriptor(d), Playcount: st.Count, LastPlayed: st.Last})

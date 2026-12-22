@@ -650,13 +650,13 @@ func TestMoodHistoryCoversRecentAndTop(t *testing.T) {
 	}
 }
 
-// REQ generate request: Nomarr takes at most 200 plays, each played at least
-// 3 times; the plugin sends no play it would drop.
-func TestTopPlaysOnlyWhatNomarrTakes(t *testing.T) {
-	stats := []playStat{{ID: "a", Count: 5, Last: 9}, {ID: "b", Count: minPlayCount}, {ID: "c", Count: minPlayCount - 1}}
-	described := map[string]songDescriptor{"a": {Title: "a"}, "b": {Title: "b"}, "c": {Title: "c"}}
+// REQ generate request: Nomarr builds the taste profile from all of the
+// user's top 200 plays, so tracks played once or twice are sent too.
+func TestTopPlaysKeepsRarelyPlayedTracks(t *testing.T) {
+	stats := []playStat{{ID: "a", Count: 5, Last: 9}, {ID: "b", Count: 1}}
+	described := map[string]songDescriptor{"a": {Title: "a"}, "b": {Title: "b"}}
 	got := topPlays(stats, described)
-	if len(got) != 2 || got[0].Track.Title != "a" || got[0].LastPlayed != 9 || got[1].Track.Title != "b" {
+	if len(got) != 2 || got[0].Track.Title != "a" || got[0].LastPlayed != 9 || got[1].Playcount != 1 {
 		t.Fatalf("%+v", got)
 	}
 }
@@ -859,10 +859,8 @@ func TestUntickedTypesMeanNone(t *testing.T) {
 	}
 }
 
-// REQ generate request: a user with no track played minPlayCount times gets
-// no generate call (Nomarr would take none of the plays) but still gets
-// mood mixes from the recent plays.
-func TestFewPlaysStillMakeMoodMixes(t *testing.T) {
+// REQ generate request: a single play is enough for personal playlists.
+func TestOnePlayIsEnoughForPlaylists(t *testing.T) {
 	enrolledConfig(t)
 	oldS := scrobblesFunc
 	t.Cleanup(func() { scrobblesFunc = oldS })
@@ -873,13 +871,16 @@ func TestFewPlaysStillMakeMoodMixes(t *testing.T) {
 		return []*types.Track{{ID: "p1", Title: "Played", Artist: "A"}}, nil
 	})
 	withSend(t, func(r host.HTTPRequest) (*host.HTTPResponse, error) {
-		return jsonResp(404, map[string]string{"detail": "no carrier"}), nil
+		if strings.HasSuffix(r.URL, "/mood-mix") {
+			return jsonResp(404, map[string]string{"detail": "no carrier"}), nil
+		}
+		return jsonResp(200, generateResponse{Status: "no_data"}), nil
 	})
 	q := fakeQueue(t)
 	if err := enqueue(job{Kind: "plays", User: userConfig{Username: "ann", Moods: []string{"happy"}}, Start: true}); err != nil {
 		t.Fatal(err)
 	}
-	if kinds := strings.Join(drain(t, q), ","); kinds != "plays,describe,mood" {
+	if kinds := strings.Join(drain(t, q), ","); kinds != "plays,describe,generate,generate,generate,generate,generate,mood" {
 		t.Fatalf("jobs: %s", kinds)
 	}
 }
@@ -892,7 +893,7 @@ func TestUntaggedPlayedTracksLeftOut(t *testing.T) {
 	t.Cleanup(func() { scrobblesFunc = oldS })
 	var page []host.ScrobbleRef
 	for _, id := range []string{"ok", "noartist", "notitle"} {
-		for i := 0; i < minPlayCount; i++ {
+		for i := 0; i < 3; i++ {
 			page = append(page, host.ScrobbleRef{MediaFileID: id, SubmissionTime: int64(100 + i)})
 		}
 	}
