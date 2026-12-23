@@ -124,10 +124,8 @@ On the Gitea forge the same package is built by Mana's Navidrome plugin unit
 (`.forge/packages/navidrome/nomarr/plugin.yaml`; checks in
 `.forge/testing/pre.yaml`): every pull request and push to `main` builds a
 package as a workflow artifact, and a `vX.Y.Z` tag matching the
-`manifest.json` version attaches it to the Gitea release. Until Mana accepts
-the any-host manifest, that package is pinned to the hosts in
-`release-hosts.txt` (`nomarr` and the private ranges) and named
-`nomarr-lan.ndp`.
+`manifest.json` version attaches it to the Gitea release as `nomarr.ndp`,
+the same standard package.
 
 ## Install (reference)
 
