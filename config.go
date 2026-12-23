@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"strings"
 
@@ -81,11 +82,33 @@ func parseConfig(src configSource) (pluginConfig, error) {
 	if u.RawQuery != "" || u.Fragment != "" || u.User != nil {
 		return cfg, errors.New("nomarr_url must not carry credentials, a query or a fragment")
 	}
+	if u.Scheme == "http" && !isLocalHost(u.Hostname()) {
+		return cfg, fmt.Errorf("nomarr_url %q: plain http is only for a Nomarr on the local network; use https", raw)
+	}
 	cfg.BaseURL = strings.TrimRight(u.String(), "/")
 	if cfg.Backbone == "" {
 		cfg.Backbone = defaultBackbone
 	}
 	return cfg, nil
+}
+
+// isLocalHost reports whether host is on the local network: a single-label
+// name (a Docker service such as "nomarr"), a local-only domain, or a private
+// or loopback IP. The credential crosses anything else only over https.
+func isLocalHost(host string) bool {
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast()
+	}
+	h := strings.ToLower(strings.TrimSuffix(host, "."))
+	if !strings.Contains(h, ".") {
+		return true
+	}
+	for _, s := range []string{".local", ".lan", ".home.arpa", ".internal", ".localhost"} {
+		if strings.HasSuffix(h, s) {
+			return true
+		}
+	}
+	return false
 }
 
 // configFunc reads plugin config; tests swap it.

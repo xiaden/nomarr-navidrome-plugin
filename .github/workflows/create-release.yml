@@ -65,7 +65,7 @@ jobs:
         run: make test
 
       - name: Build and package plugin
-        run: make package NAME=lan NOMARR_HOSTS="$(cat release-hosts.txt)"
+        run: make package
 
       - name: Commit, tag, and push
         run: |
@@ -82,5 +82,5 @@ jobs:
         run: |
           PRERELEASE=""
           if [[ "$VERSION" == *-beta-* ]]; then PRERELEASE="--prerelease"; fi
-          gh release create "v${VERSION}" dist/nomarr-lan.ndp \
+          gh release create "v${VERSION}" dist/nomarr.ndp \
             --title "v${VERSION}" --generate-notes $PRERELEASE

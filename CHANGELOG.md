@@ -3,6 +3,13 @@
 All notable changes to the plugin. Versions follow [Semantic Versioning](https://semver.org/);
 before 1.0.0 a minor version may change behaviour.
 
+## 0.15.0 (2026-12-23)
+
+- The standard package works with any Nomarr: the manifest allows any host
+  (`requiredHosts: ["*"]`), and `make package` without `NOMARR_HOSTS` builds
+  it. Pinned builds (`NOMARR_HOSTS=...`) still work.
+- `nomarr_url` must be https unless Nomarr is on the local network.
+
 ## 0.14.0 (2026-12-23)
 
 - Playlists the plugin writes carry the comment "Made by Nomarr from your

@@ -1,14 +1,14 @@
 {
   "name": "nomarr",
   "author": "xiaden",
-  "version": "0.14.0",
+  "version": "0.15.0",
   "description": "Nomarr audio-similarity Instant Mix, scheduled personal playlists and mood mixes",
   "website": "https://github.com/xiaden/nomarr-navidrome-plugin",
   "permissions": {
     "http": {
-      "reason": "Call the Nomarr API (enroll, similar-track, playlist/generate, mood-mix). Hosts are pinned at build time: make package NOMARR_HOSTS=...",
+      "reason": "Call the Nomarr server set in nomarr_url (enroll, similar-track, playlist/generate, mood-mix). Its address is the admin's choice, often a private one, so any host is allowed; the plugin sends its credential only to the Nomarr that issued it, and over https unless that Nomarr is on the local network. A build can pin the hosts instead: make package NOMARR_HOSTS=...",
       "requiredHosts": [
-        "@NOMARR_HOSTS@"
+        "*"
       ]
     },
     "library": {

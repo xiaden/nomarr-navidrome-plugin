@@ -38,14 +38,12 @@ and Navidrome can be a hosted instance outside your network.
 
 ## Quick start
 
-This walks through the common setup: Nomarr and Navidrome running side by
-side (same Docker host or network). If Navidrome reaches Nomarr by a public
-hostname instead, build your own package first (see [Build](#build)), then
-follow the same steps.
+These steps install the standard package, which works with any Nomarr: on
+the same Docker network, elsewhere on the LAN, or behind a public hostname.
 
-1. **Get the package.** Download `nomarr-lan.ndp` from the latest
+1. **Get the package.** Download `nomarr.ndp` from the latest
    [release](https://github.com/xiaden/nomarr-navidrome-plugin/releases).
-   It may call the host `nomarr` and private network addresses.
+   To pin the hosts it may call, build your own instead (see [Build](#build)).
 2. **Install it.** Copy the file into Navidrome's plugins folder: `plugins/`
    inside Navidrome's data folder (`/data/plugins` in the Docker image; on
    PikaPods, upload it to `data/plugins/` over SFTP). In Navidrome's web UI,
@@ -92,28 +90,30 @@ Stuck? See [Troubleshooting](#troubleshooting).
 
 Needs Go 1.27 (the Makefile pins `GOTOOLCHAIN=go1.27.5`; `go.mod` names the same toolchain), `make`, `jq` and `zip`.
 
-The hosts the plugin may call are fixed in its manifest when you package it.
-Navidrome refuses every other host, so each deployment gets its own build:
+The standard package lets the plugin call any host (`requiredHosts: ["*"]`,
+the form Navidrome provides for plugins that call a server the admin
+configures), because Nomarr's address is yours to choose and is often a
+private one. The plugin itself keeps the credential safe: it sends it only to
+the Nomarr that issued it (a changed `nomarr_url` needs a new enrolment
+code), and refuses plain `http://` unless Nomarr is on the local network (a
+single-label name such as `nomarr`, a `.local`/`.lan`/`.home.arpa`/`.internal`
+name, or a private or loopback IP).
+
+To narrow what the plugin can reach further, pin the hosts at build time:
 
 ```bash
 make test
-# Nomarr reached by a public hostname (Navidrome outside the LAN):
-make package NOMARR_HOSTS="nomarr.example.org" NAME=public
-# Nomarr on the same Docker network as Navidrome:
-make package NOMARR_HOSTS="nomarr 172.18.0.0/16" NAME=lan
+make package                                                 # any Nomarr: dist/nomarr.ndp
+make package NOMARR_HOSTS="nomarr.example.org" NAME=public   # pinned to a public hostname
+make package NOMARR_HOSTS="nomarr 172.18.0.0/16" NAME=lan    # pinned: Docker name + its network
 ```
 
 `NOMARR_HOSTS` is a space-separated list of hostnames (`*.example.org` wildcards
-work), IPs or CIDRs. Navidrome refuses private and loopback addresses unless an IP
-or CIDR covering them is listed, so a LAN build also lists the Docker network's
-subnet (`docker network inspect <net> --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}'`).
-`*` is rejected. The output is `dist/nomarr-NAME.ndp`, and `dist/` is not committed.
-
-Each [release](https://github.com/xiaden/nomarr-navidrome-plugin/releases)
-ships `nomarr-lan.ndp`, built for the common case of Nomarr next to Navidrome:
-it may call the host `nomarr` and the private ranges in `release-hosts.txt`
-(`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`). For any other hostname,
-such as a public one, build your own package as above.
+work), IPs or CIDRs, and replaces the manifest's `requiredHosts`. Navidrome
+refuses private and loopback addresses unless an IP or CIDR covering them is
+listed, so a pinned LAN build also lists the Docker network's subnet
+(`docker network inspect <net> --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}'`).
+The output is `dist/nomarr[-NAME].ndp`, and `dist/` is not committed.
 
 Releases come from GitHub Actions (`.github/workflows/`): `build.yml` tests
 and packages every push and pull request, and `make release V=X.Y.Z` runs
@@ -122,9 +122,12 @@ tags `vX.Y.Z` and attaches the package.
 
 On the Gitea forge the same package is built by Mana's Navidrome plugin unit
 (`.forge/packages/navidrome/nomarr/plugin.yaml`; checks in
-`.forge/testing/pre.yaml`): every pull request and push to `main` builds
-`nomarr-lan.ndp` as a workflow artifact, and a `vX.Y.Z` tag matching the
-`manifest.json` version attaches it to the Gitea release.
+`.forge/testing/pre.yaml`): every pull request and push to `main` builds a
+package as a workflow artifact, and a `vX.Y.Z` tag matching the
+`manifest.json` version attaches it to the Gitea release. Until Mana accepts
+the any-host manifest, that package is pinned to the hosts in
+`release-hosts.txt` (`nomarr` and the private ranges) and named
+`nomarr-lan.ndp`.
 
 ## Install (reference)
 
