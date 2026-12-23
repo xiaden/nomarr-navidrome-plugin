@@ -1,6 +1,8 @@
 module tea.nyxcore.me/out-workshop-general/nomarr-navidrome-plugin
 
-go 1.25
+go 1.27
+
+toolchain go1.27.5
 
 require github.com/navidrome/navidrome/plugins/pdk/go v0.0.0-20260923224211-101145742f47
 
