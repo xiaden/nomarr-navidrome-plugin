@@ -1,0 +1,48 @@
+# Changelog
+
+All notable changes to the plugin. Versions follow [Semantic Versioning](https://semver.org/);
+before 1.0.0 a minor version may change behaviour.
+
+## 0.14.0 (2026-12-23)
+
+- Playlists the plugin writes carry the comment "Made by Nomarr from your
+  listening; …". Only marked playlists (and, once, unmarked ones from before
+  0.14.0 under the plugin's names) are updated or deleted, so a user's own
+  playlist is never touched, and a user renamed in Navidrome keeps their
+  playlists, renamed in place.
+- The genre cleanup's one-time sweep no longer deletes a user's own
+  "Your … Mix" made after 2026-12-24. A failed delete stays recorded and the
+  cleanup is retried.
+- `min_songs` also holds after library matching: a playlist with fewer songs
+  in this library is left as it was.
+- Played tracks and the mood history are kept in the KV store between jobs,
+  so a heavy listener's jobs stay under Navidrome's 1 MB task payload.
+- A retried last plays step no longer recounts the whole year.
+- The credential is only sent to the Nomarr that issued it; a changed
+  `nomarr_url` needs a new enrolment code.
+- Enrolment fits Navidrome's 30 s call limit (10 s per attempt). A credential
+  the KV store refuses to save is still used for that call, and the log says
+  the code was spent.
+- Usernames in `users` are de-duplicated case-insensitively; error text cut
+  for the log never splits a character.
+
+## 0.13.2 (2026-12-23)
+
+- Built with Go 1.27.5.
+
+## 0.13.1 (2026-12-22)
+
+- Playlist names carry their owner ("Discover Weekly · lily"), renamed in
+  place, keeping their ids.
+- Generation sends the top 200 plays whatever their count.
+
+## 0.13.0 (2026-12-22)
+
+- Play counts are kept in the KV store between jobs.
+- The agreed `/playlist/generate` request shape; played tracks without title
+  or artist are left out; the mood history is capped at 5,000 entries.
+
+## Earlier
+
+0.4.0 to 0.12.1 (2026-12-17 to 2026-12-22) were developed inside the Nomarr
+repository; see the git history.

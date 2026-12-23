@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/navidrome/navidrome/plugins/pdk/go/host"
 )
@@ -51,11 +52,14 @@ func requestHeaders(cfg pluginConfig) map[string]string {
 }
 
 func truncate(b []byte, n int) string {
-	s := strings.TrimSpace(string(b))
-	if len(s) > n {
-		return s[:n] + "…"
+	s := strings.ToValidUTF8(strings.TrimSpace(string(b)), "")
+	if len(s) <= n {
+		return s
 	}
-	return s
+	for n > 0 && !utf8.RuneStart(s[n]) { // never split a character
+		n--
+	}
+	return s[:n] + "…"
 }
 
 // classify turns an HTTP response into an error, naming the usual causes.

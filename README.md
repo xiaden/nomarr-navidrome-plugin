@@ -230,9 +230,9 @@ reason on the plugin's page.
 | `http` | Calls to Nomarr only, at the hosts fixed in the package. |
 | `scrobbleRetriever` | Reading each configured user's play history (scrobbles). |
 | `matcher` + `library` | Turning Nomarr's title/artist/album/duration descriptors into songs in your library, and describing played songs to Nomarr. |
-| `subsonicapi` + `users` | As each configured user: `getPlaylists` (find playlists the user owns), `createPlaylist` (create one, or replace its songs), `updatePlaylist` (only to rename a playlist written before names carried the owner) and `deletePlaylist` (only genre mixes the plugin wrote and Nomarr no longer returns). No other Subsonic call. |
+| `subsonicapi` + `users` | As each configured user: `getPlaylists` (find playlists the user owns), `createPlaylist` (create one, or replace its songs), `updatePlaylist` (only to set the owner in the name and the plugin's comment) and `deletePlaylist` (only genre mixes the plugin wrote and Nomarr no longer returns). No other Subsonic call. |
 | `scheduler`, `taskqueue` | The nightly run, and one small job at a time after it. |
-| `kvstore` | The plugin's Nomarr credential, its record of the genre mixes it wrote, and each user's play count while the nightly run reads it (up to 32 MB). |
+| `kvstore` | The plugin's Nomarr credential, its record of the genre mixes it wrote, and each user's play count, played tracks and mood history while the nightly run uses them (up to 32 MB). |
 
 ## Nomarr endpoints
 
@@ -289,14 +289,16 @@ then runs one small job per step for each user in `users`:
    time, resuming from the last page's timestamp), so a page costs the same
    however deep into the year it is, and a 50,000-play year is 10 jobs. The
    count so far is kept in the plugin's KV store between jobs, not in the job
-   itself, so it is not limited by the 1 MB task size; it is deleted once the
-   year is ranked.
-2. **describe**: describe those tracks through the matcher.
+   itself, so it is not limited by Navidrome's 1 MB task payload; it is
+   deleted once the year is ranked.
+2. **describe**: describe those tracks through the matcher. The tracks and
+   their descriptions are kept in the KV store between jobs too, as is the
+   mood history the step leaves for the **mood** jobs (replaced each night).
 3. **generate**: one job per enabled playlist type, so each Nomarr call stays
    short. Each sends the top 200 (Nomarr's fixed limit) as `plays` to
    `POST /api/v1/navidrome/playlist/generate` with that single
    `playlist_type` (25 s timeout). Nomarr builds the user's taste from all of
-   them and counts a track as already played from 3 plays. Nomarr resolves each played track to
+   them and counts every track sent as already played. Nomarr resolves each played track to
    its own song and reports how many it could not find (`missing_songs`, in
    the log). Each returned playlist gets a **write** job; after the
    genre call, a **cleanup** job runs. **describe** also queues one **mood** job
@@ -305,11 +307,19 @@ then runs one small job per step for each user in `users`:
    tracks they can see are used; then **commit** writes it with Subsonic
    `createPlaylist` as that user. Each name carries its owner, for example
    "Discover Weekly · lily": Navidrome shows an admin every user's playlists,
-   and without the owner they all look alike. A playlist the user already owns
-   with that name has its tracks replaced and keeps its id, so favourites and
-   pins in players survive the nightly run; one from before names carried the
-   owner ("Discover Weekly") is renamed in place. Another user's playlist is
-   never touched.
+   and without the owner they all look alike. Each also carries the comment
+   "Made by Nomarr from your listening; its tracks are replaced on every
+   run.", which is how the plugin knows the playlist is its own. A playlist
+   the plugin wrote for the user has its tracks replaced and keeps its id, so
+   favourites and pins in players survive the nightly run; one written under
+   an earlier username (the user was renamed in Navidrome) is renamed in
+   place. Playlists from before 0.14.0, which have no comment, are adopted
+   when named "Discover Weekly" or "Discover Weekly · lily" and get the
+   comment. A user's own playlist with any other name, and another user's
+   playlist, are never touched.
+   When fewer than `min_songs` of the songs are in the library (generated
+   playlists only; mood mixes are not held to it), the playlist
+   is left as it was.
 
 Matching is the slow step on a busy server. **describe** and **write** match
 10 tracks at a time and stop after 12 s, queueing themselves again with the
@@ -330,7 +340,7 @@ scrobbles in the window is skipped.
 | `username` | required | Navidrome username. The plugin must be granted this user. |
 | `enabled_types` | all five | Playlist types to write: any of `familiar`, `discovery`, `hidden_gems`, `universal`, `genre`. `[]` (every type unticked) turns them off. |
 | `max_songs` | Nomarr's config (50) | Most tracks per playlist. |
-| `min_songs` | Nomarr's config (10) | Nomarr skips playlists with fewer tracks. |
+| `min_songs` | Nomarr's config (10) | Nomarr skips playlists with fewer tracks; the plugin also skips one with fewer found in this library (only when set; not mood mixes). |
 | `max_genre_playlists` | Nomarr's config (5) | 1-25. |
 | `moods` | all six | Mood mixes to write: any of `happy`, `sad`, `aggressive`, `relaxed`, `party`, `danceable`. `[]` turns them off. |
 
@@ -339,10 +349,13 @@ Playlist names come from Nomarr (e.g. "Discover Weekly", "Your Rock Mix").
 Genre mixes come and go with what the user plays. The **cleanup** job deletes
 the user's genre mixes that Nomarr no longer returns, and only ones the plugin
 wrote: names it recorded as genre mixes on an earlier run (in its KV store).
-The first time, before any record exists, it removes owned "Your … Mix"
-playlists created since 2026-12-17 that are not in this run's answer. That was
-added for the switch from one mix per genre tag to one per genre family. Mood
-mixes and every playlist in the current answer are never deleted.
+The first time, before any record exists, it removes the user's "Your … Mix"
+playlists that carry the plugin's comment, or that were written between
+2026-12-17 and 2026-12-24 (before playlists carried it), and are not in this
+run's answer. A mix whose delete fails stays in the record and the job is
+retried. Mood mixes and every playlist in the current answer are never
+deleted. Switching the genre type off leaves the existing genre mixes as they
+are.
 
 ### Mood mixes
 
@@ -353,7 +366,8 @@ playlists are how mood mixes reach the player.
 
 1. The **plays** job also collects the user's play history for mood seeding:
    the time of every play in the last 28 days, and the year's play count for
-   each of their 200 most played tracks.
+   each of their 200 most played tracks and every track played in those 28
+   days, at most 5,000 tracks (Nomarr's limit), most played first.
 2. Each mood is its own queued job. It sends that history to
    `POST /api/v1/navidrome/mood-mix` (20 s timeout), and Nomarr picks the seed:
    - only plays of songs that carry the mood count;
@@ -380,6 +394,10 @@ for more detail.
 | `enrolment refused` | The code is unknown, used or expired. Create a new one. |
 | `not enrolled` | No credentials stored yet: enter an enrolment code. |
 | `Nomarr rejected the credential` | The client was revoked in Nomarr. Enter a new code. |
+| `nomarr_url changed since enrolment` | The credential is only sent to the Nomarr that issued it. Enter a new code from the new Nomarr. |
+| `HTTP 429` on enrolment | Nomarr throttles enrolment attempts. Wait a minute; the next call retries. |
+| `storing the credential failed` | The code was spent but the KV store refused the credential. Enter a new code. |
+| `only … of its songs are in this library (min_songs …)` | Most of the playlist is not in this library; the old one is kept. |
 | `matcher: no libraries configured for this plugin` | Grant the plugin library access. |
 | `user … is not authorized for this plugin` | Grant the plugin that user. |
 | `no play history in the last year` | No scrobbles for that user, or scrobble history is off. |

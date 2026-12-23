@@ -20,7 +20,9 @@ import (
 
 const (
 	credentialsKey = "credentials/v1"
-	enrolTimeout   = 30 * time.Second
+	// Two attempts with the 2 s pause stay under Navidrome's 30 s call limit.
+	enrolTimeout  = 10 * time.Second
+	enrolAttempts = 2
 )
 
 // storedCredentials is what the KV store holds.
@@ -78,7 +80,7 @@ func enrol(cfg pluginConfig) (*storedCredentials, error) {
 	// No credentials yet: the request carries only the code. Nomarr's /enroll
 	// path is outside Cloudflare Access for exactly this request.
 	err := postJSON(cfg, "/api/v1/navidrome/enroll", enrolRequest{Code: cfg.EnrolmentCode, Name: "navidrome"},
-		&resp, enrolTimeout, 2)
+		&resp, enrolTimeout, enrolAttempts)
 	if err != nil {
 		var ae *apiError
 		if errors.As(err, &ae) && ae.Status == 403 && !ae.fromCloudflare {
@@ -100,7 +102,10 @@ func enrol(cfg pluginConfig) (*storedCredentials, error) {
 	}
 	raw, _ := json.Marshal(c)
 	if err := kvSet(credentialsKey, raw); err != nil {
-		return nil, fmt.Errorf("storing credentials: %w", err)
+		// The code is spent: use the credential for this call, and say so,
+		// since the next call cannot enrol with the same code again.
+		logf(pdk.LogError, "enrolled, but storing the credential failed (%v): the code is spent; enter a new enrolment code", err)
+		return c, nil
 	}
 	logf(pdk.LogInfo, "enrolled with Nomarr as client %s (Cloudflare Access token: %t)", c.ClientID, c.CFClientID != "")
 	return c, nil
@@ -124,6 +129,10 @@ func withCredentials(cfg pluginConfig) (pluginConfig, error) {
 		default:
 			return cfg, enrolErr
 		}
+	}
+	// The credential and Access token go only to the Nomarr they were issued by.
+	if stored != nil && stored.BaseURL != cfg.BaseURL {
+		return cfg, fmt.Errorf("nomarr_url changed since enrolment (was %s): enter a new enrolment code from that Nomarr", stored.BaseURL)
 	}
 	if stored == nil {
 		return cfg, errors.New("not enrolled: create an enrolment code in Nomarr (Playlists → Navidrome → Create enrolment code) and enter it as enrolment_code")
