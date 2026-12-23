@@ -88,10 +88,17 @@ func TestParseConfigRejectsUnsafeSettings(t *testing.T) {
 		"relative url": {"nomarr_url": "nomarr:8356"},
 		"ftp url":      {"nomarr_url": "ftp://x"},
 		"creds in url": {"nomarr_url": "https://u:p@x"},
+		"public http":  {"nomarr_url": "http://nomarr.example.org"},
 	}
 	for name, m := range cases {
 		if _, err := parseConfig(cfgMap(m)); err == nil {
 			t.Errorf("%s: accepted", name)
+		}
+	}
+	// The credential crosses the local network in plain http, nothing else.
+	for _, ok := range []string{"http://nomarr:8356", "http://192.168.1.5:8356", "http://nomarr.lan", "http://127.0.0.1"} {
+		if _, err := parseConfig(cfgMap(map[string]string{"nomarr_url": ok})); err != nil {
+			t.Errorf("%s: %v", ok, err)
 		}
 	}
 	cfg, err := parseConfig(cfgMap(baseConfig))

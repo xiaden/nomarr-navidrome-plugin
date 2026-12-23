@@ -39,13 +39,12 @@ jobs:
           SHA=$(echo '${{ github.sha }}' | cut -c1-7)
           jq --arg s "$SHA" '.version = .version + "-" + $s' manifest.json > manifest.tmp && mv manifest.tmp manifest.json
 
-      # The hosts a package may call are fixed when it is built. CI builds the
-      # same-Docker-host package the release ships; see README "Build".
+      # The standard package the release ships (any Nomarr); see README "Build".
       - name: Build and package plugin
-        run: make package NAME=lan NOMARR_HOSTS="$(cat release-hosts.txt)"
+        run: make package
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
-          name: nomarr-lan
-          path: dist/nomarr-lan.ndp
+          name: nomarr
+          path: dist/nomarr.ndp

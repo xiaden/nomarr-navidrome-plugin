@@ -1,12 +1,14 @@
 # Nomarr Navidrome plugin: build, test, package.
 #
 #   make test
-#   make package NOMARR_HOSTS="nomarr.example.org"            # one public host
-#   make package NOMARR_HOSTS="nomarr 172.18.0.0/16" NAME=lan  # Docker name + its network
+#   make package                                               # any Nomarr (the manifest's "*")
+#   make package NOMARR_HOSTS="nomarr.example.org" NAME=public # pinned to one public host
+#   make package NOMARR_HOSTS="nomarr 172.18.0.0/16" NAME=lan  # pinned: Docker name + its network
 #
-# NOMARR_HOSTS becomes the manifest's http.requiredHosts: the only hosts the
-# plugin may call. Navidrome refuses private addresses unless an IP or CIDR is
-# listed, so a LAN build lists the Docker network's subnet too.
+# NOMARR_HOSTS, when given, replaces the manifest's http.requiredHosts: the
+# only hosts the plugin may call. Navidrome refuses private addresses unless
+# an IP or CIDR is listed, so a pinned LAN build lists the Docker network's
+# subnet too.
 # Output: dist/nomarr[-NAME].ndp (plugin.wasm + manifest.json).
 
 .PHONY: build test package clean release
@@ -31,15 +33,15 @@ $(DIST_DIR):
 	mkdir -p $(DIST_DIR)
 
 package: test build
-	@test -n "$(NOMARR_HOSTS)" || { echo 'NOMARR_HOSTS is required, e.g. make package NOMARR_HOSTS="nomarr.example.org"'; exit 1; }
-	@case " $(NOMARR_HOSTS) " in *" * "*) echo 'NOMARR_HOSTS must not contain "*"'; exit 1;; esac
 	rm -rf $(STAGE) && mkdir -p $(STAGE)
-	jq --argjson hosts "$$(printf '%s\n' $(NOMARR_HOSTS) | jq -R . | jq -s .)" \
-	   '.permissions.http.requiredHosts = $$hosts' manifest.json > $(STAGE)/manifest.json
+	if [ -n "$(NOMARR_HOSTS)" ]; then \
+	  jq --argjson hosts "$$(printf '%s\n' $(NOMARR_HOSTS) | jq -R . | jq -s .)" \
+	     '.permissions.http.requiredHosts = $$hosts' manifest.json > $(STAGE)/manifest.json; \
+	else cp manifest.json $(STAGE)/manifest.json; fi
 	cp $(WASM_OUT) $(STAGE)/plugin.wasm
 	rm -f $(NDP_OUT) && cd $(STAGE) && zip -X -q ../$(notdir $(NDP_OUT)) plugin.wasm manifest.json
 	rm -rf $(STAGE)
-	@echo "$(NDP_OUT): hosts $(NOMARR_HOSTS)"; sha256sum $(NDP_OUT)
+	@echo "$(NDP_OUT): hosts $$(unzip -p $(NDP_OUT) manifest.json | jq -c .permissions.http.requiredHosts)"; sha256sum $(NDP_OUT)
 
 clean:
 	rm -rf $(DIST_DIR)
