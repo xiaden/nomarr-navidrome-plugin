@@ -47,25 +47,27 @@ var (
 )
 
 type job struct {
-	Kind    string           `json:"kind"`
-	User    userConfig       `json:"user"`
-	Plays   []trackPlay      `json:"plays,omitempty"`
-	History []historyEntry   `json:"history,omitempty"`
-	Name    string           `json:"name,omitempty"`
-	Songs   []songDescriptor `json:"songs,omitempty"`
-	Mood    string           `json:"mood,omitempty"`
-	Type    string           `json:"type,omitempty"` // generate: the one playlist type asked for
+	Kind  string           `json:"kind"`
+	User  userConfig       `json:"user"`
+	Plays []trackPlay      `json:"plays,omitempty"`
+	Name  string           `json:"name,omitempty"`
+	Songs []songDescriptor `json:"songs,omitempty"`
+	Mood  string           `json:"mood,omitempty"`
+	Type  string           `json:"type,omitempty"` // generate: the one playlist type asked for
 
-	Stats []playStat `json:"stats,omitempty"`
 	// plays: set on the first step of a night's count, which starts afresh.
-	// The count itself lives in the KV store (playCount), not in the payload.
-	Start     bool                      `json:"start,omitempty"`
-	Described map[string]songDescriptor `json:"described,omitempty"`
-	Offset    int                       `json:"offset,omitempty"`
-	IDs       []string                  `json:"ids,omitempty"`
-	Unmatched int                       `json:"unmatched,omitempty"`
-	Genre     []string                  `json:"genre,omitempty"`
-	Keep      []string                  `json:"keep,omitempty"`
+	// The count itself lives in the KV store (playCount), not in the payload,
+	// as do the describe step's tracks (describeState) and the mood history:
+	// Navidrome refuses a task payload over 1 MB.
+	Start     bool     `json:"start,omitempty"`
+	Offset    int      `json:"offset,omitempty"`
+	IDs       []string `json:"ids,omitempty"`
+	Unmatched int      `json:"unmatched,omitempty"`
+	Genre     []string `json:"genre,omitempty"`
+	Keep      []string `json:"keep,omitempty"`
+	// write/commit: the playlist came from /playlist/generate, which applies
+	// min_songs; mood mixes ask for max_songs and are not held to it.
+	MinSongsApply bool `json:"min_songs_apply,omitempty"`
 }
 
 func enqueue(j job) error {
@@ -127,14 +129,25 @@ func runJob(payload []byte) (string, error) {
 		for _, n := range j.Keep {
 			keep[n] = true
 		}
-		cleanupGenreMixes(u, genreEnabled(j.User), j.Genre, keep)
+		if err := cleanupGenreMixes(u, genreEnabled(j.User), j.Genre, keep); err != nil {
+			logf(pdk.LogWarn, "user %s: genre cleanup: %v", u, err)
+			return "", err
+		}
 		return "cleaned", nil
 	case "write":
 		return writeJob(j)
 	case "commit":
 		return commitJob(j)
 	case "mood":
-		songs, found, err := moodMix(cfg, j.User, j.Mood, j.History)
+		history, ok, err := loadHistory(u)
+		if err != nil {
+			return "", err
+		}
+		if !ok {
+			logf(pdk.LogWarn, "user %s, playlist %q: the play history is gone (a newer run replaced it); skipped", u, moodPlaylistName(j.Mood))
+			return "skipped", nil
+		}
+		songs, found, err := moodMix(cfg, j.User, j.Mood, history)
 		if err != nil {
 			logf(pdk.LogError, "user %s, playlist %q: %v", u, moodPlaylistName(j.Mood), err)
 			return "", err
@@ -199,9 +212,6 @@ func playsJob(j job) (string, error) {
 		return fmt.Sprintf("counted %d plays", n), enqueue(job{Kind: "plays", User: j.User})
 	}
 	stats := rankPlays(pc.Counted)
-	if err := kvDelete(key); err != nil {
-		logf(pdk.LogWarn, "user %s: could not clear the play count: %v", j.User.Username, err)
-	}
 	// Only the top 200 and recently played tracks are ever described.
 	kept := make([]playStat, 0, maxTopPlays)
 	for i, st := range stats {
@@ -211,35 +221,99 @@ func playsJob(j job) (string, error) {
 	}
 	if len(kept) == 0 {
 		logf(pdk.LogInfo, "user %s: no play history in the last year, skipping", j.User.Username)
-		return "no plays", nil
+		return "no plays", clearKey(j.User.Username, key)
 	}
-	return "queued describe", enqueue(job{Kind: "describe", User: j.User, Stats: kept, Described: map[string]songDescriptor{}})
+	if err := saveJSON(describeKey(j.User.Username), describeState{Stats: kept, Described: map[string]songDescriptor{}}); err != nil {
+		return "", fmt.Errorf("saving the played tracks: %w", err)
+	}
+	if err := enqueue(job{Kind: "describe", User: j.User}); err != nil {
+		return "", err // the count stays, so the retry ranks it again
+	}
+	return "queued describe", clearKey(j.User.Username, key)
+}
+
+// clearKey deletes a finished step's KV entry; a failure only leaves it for
+// the next night's run to overwrite.
+func clearKey(username, key string) error {
+	if err := kvDelete(key); err != nil {
+		logf(pdk.LogWarn, "user %s: could not clear %s: %v", username, key, err)
+	}
+	return nil
+}
+
+// describeState is the describe step in progress: the ranked played tracks
+// and those described so far.
+type describeState struct {
+	Stats     []playStat                `json:"stats"`
+	Described map[string]songDescriptor `json:"described"`
+}
+
+func describeKey(username string) string { return "describe/" + username }
+
+// historyKey holds the user's mood history for the night's mood jobs; the
+// next night's run replaces it.
+func historyKey(username string) string { return "history/" + username }
+
+func saveJSON(key string, v any) error {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	return kvSet(key, raw)
+}
+
+func loadHistory(username string) ([]historyEntry, bool, error) {
+	raw, ok, err := kvGet(historyKey(username))
+	if err != nil || !ok {
+		return nil, false, err
+	}
+	var h []historyEntry
+	if err := json.Unmarshal(raw, &h); err != nil {
+		return nil, false, fmt.Errorf("reading the mood history: %w", err)
+	}
+	return h, true, nil
 }
 
 func describeJob(j job) (string, error) {
-	refs := make([]types.SongRef, len(j.Stats))
-	for i, st := range j.Stats {
-		refs[i] = types.SongRef{ID: st.ID}
+	key := describeKey(j.User.Username)
+	raw, found, err := kvGet(key)
+	if err != nil {
+		return "", fmt.Errorf("reading the played tracks: %w", err)
+	}
+	if !found {
+		logf(pdk.LogWarn, "user %s: the played tracks are gone (a newer run replaced them); describe step dropped", j.User.Username)
+		return "dropped", nil
+	}
+	var st describeState
+	if err := json.Unmarshal(raw, &st); err != nil {
+		return "", fmt.Errorf("reading the played tracks: %w", err)
+	}
+	if st.Described == nil {
+		st.Described = map[string]songDescriptor{}
+	}
+	refs := make([]types.SongRef, len(st.Stats))
+	for i, s := range st.Stats {
+		refs[i] = types.SongRef{ID: s.ID}
 	}
 	tracks, next, err := matchSome(refs, j.Offset, host.MatchOptions{})
 	if err != nil {
 		return "", fmt.Errorf("describing played tracks: %w", err)
 	}
-	if j.Described == nil {
-		j.Described = map[string]songDescriptor{}
-	}
 	for i, t := range tracks {
 		// Nomarr matches on title and artist and refuses a play without
 		// either, so an untagged track is left out rather than failing the call.
 		if t != nil && t.ID == refs[j.Offset+i].ID && strings.TrimSpace(t.Title) != "" && strings.TrimSpace(t.Artist) != "" {
-			j.Described[t.ID] = descriptorFromTrack(t)
+			st.Described[t.ID] = descriptorFromTrack(t)
 		}
 	}
 	if next < len(refs) {
+		if err := saveJSON(key, st); err != nil {
+			return "", fmt.Errorf("saving the played tracks: %w", err)
+		}
 		j.Offset = next
 		return fmt.Sprintf("described %d of %d", next, len(refs)), enqueue(j)
 	}
-	plays := topPlays(j.Stats, j.Described)
+	plays := topPlays(st.Stats, st.Described)
 	// One generate call per playlist type keeps each Nomarr call short enough
 	// for the 30 s limit; mood jobs follow.
 	types := j.User.EnabledTypes
@@ -250,11 +324,16 @@ func describeJob(j job) (string, error) {
 		logf(pdk.LogInfo, "user %s: none of the top played tracks are still in the library, no personal playlists", j.User.Username)
 		types = nil
 	}
-	history := moodHistory(j.Stats, j.Described)
+	history := moodHistory(st.Stats, st.Described)
 	moods := userMoods(j.User)
 	if len(history) == 0 {
 		logf(pdk.LogInfo, "user %s: none of the played tracks are still in the library, skipping", j.User.Username)
 		moods = nil
+	}
+	if len(moods) > 0 {
+		if err := saveJSON(historyKey(j.User.Username), history); err != nil {
+			return "", fmt.Errorf("saving the mood history: %w", err)
+		}
 	}
 	for _, t := range types {
 		if err := enqueue(job{Kind: "generate", User: j.User, Type: t, Plays: plays}); err != nil {
@@ -262,11 +341,11 @@ func describeJob(j job) (string, error) {
 		}
 	}
 	for _, mood := range moods {
-		if err := enqueue(job{Kind: "mood", User: j.User, Mood: mood, History: history}); err != nil {
+		if err := enqueue(job{Kind: "mood", User: j.User, Mood: mood}); err != nil {
 			return "", err
 		}
 	}
-	return fmt.Sprintf("queued %d generate, %d mood", len(types), len(moods)), nil
+	return fmt.Sprintf("queued %d generate, %d mood", len(types), len(moods)), clearKey(j.User.Username, key)
 }
 
 var allPlaylistTypes = []string{"familiar", "discovery", "hidden_gems", "universal", "genre"}
@@ -297,7 +376,7 @@ func generateJob(cfg pluginConfig, j job) (string, error) {
 			if isGenreType(pl.PlaylistType) {
 				genre = append(genre, name)
 			}
-			if err := enqueue(job{Kind: "write", User: user, Name: pl.PlaylistName, Songs: pl.Songs}); err != nil {
+			if err := enqueue(job{Kind: "write", User: user, Name: pl.PlaylistName, Songs: pl.Songs, MinSongsApply: true}); err != nil {
 				return "", err
 			}
 			queued++
@@ -358,6 +437,13 @@ func commitJob(j job) (string, error) {
 	}
 	if len(j.IDs) == 0 {
 		logf(pdk.LogWarn, "user %s, playlist %q: none of its tracks are in this library", j.User.Username, name)
+		return "skipped", nil
+	}
+	// Nomarr applies min_songs before matching; songs not in this library can
+	// take a playlist below it, and then the last good version is kept.
+	if m := j.User.MinSongs; j.MinSongsApply && m != nil && len(j.IDs) < *m {
+		logf(pdk.LogWarn, "user %s, playlist %q: only %d of its songs are in this library (min_songs %d); left as it was",
+			j.User.Username, name, len(j.IDs), *m)
 		return "skipped", nil
 	}
 	existing, err := ownedPlaylists(j.User.Username)

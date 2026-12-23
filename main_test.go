@@ -262,7 +262,7 @@ func TestPlaysJobCountsEveryPageInBoundedSteps(t *testing.T) {
 	if calls != pages || len(plays) != 1 {
 		t.Fatalf("calls=%d jobs=%+v", calls, plays)
 	}
-	got := plays[0].Stats
+	got := describedStats(t)
 	if len(got) != 3 || got[0].ID != "a" || got[0].Count != pages || got[0].Last != 40 ||
 		got[1].ID != "b" || got[1].Count != pages-1 || got[2].ID != "c" || got[2].Recent != nil {
 		t.Fatalf("%+v", got)
@@ -358,8 +358,8 @@ func TestRetriedPlaysStepNeverCountsAPageTwice(t *testing.T) {
 		next := q[0]
 		q = q[1:]
 		if j.Kind == "describe" {
-			if len(j.Stats) != 1 || j.Stats[0].Count != 2 {
-				t.Fatalf("%+v", j.Stats)
+			if got := describedStats(t); len(got) != 1 || got[0].Count != 2 {
+				t.Fatalf("%+v", got)
 			}
 			return
 		}
@@ -393,28 +393,79 @@ func TestOwnedPlaylistsIgnoresOtherOwners(t *testing.T) {
 
 // REQ playlist names: every playlist the plugin writes carries its owner
 // ("Happy Mix · ann"), so an admin, who sees every user's playlists, can tell
-// them apart. One already named so is updated in place, by id, not renamed.
+// them apart, and the plugin's comment, which marks it as the plugin's. One
+// already named and marked is updated in place, by id, and nothing else.
 func TestWritePlaylistNamesCarryTheOwner(t *testing.T) {
 	old := subsonicFunc
 	t.Cleanup(func() { subsonicFunc = old })
-	var calls []string
+	var calls []*url.URL
 	subsonicFunc = func(uri string) (string, error) {
-		calls = append(calls, uri)
+		u, _ := url.Parse(uri)
+		calls = append(calls, u)
+		if u.Path == "createPlaylist" && u.Query().Get("name") != "" {
+			return `{"subsonic-response":{"status":"ok","playlist":{"id":"7"}}}`, nil
+		}
 		return `{"subsonic-response":{"status":"ok"}}`, nil
 	}
-	existing := map[string]ownedPlaylist{"Happy Mix": {ID: "3", Name: "Happy Mix", Display: "Happy Mix · ann"}}
-	if a, err := writePlaylist("ann", "Happy Mix", []string{"s1"}, existing); err != nil || a != "updated" {
-		t.Fatalf("%q %v", a, err)
+	existing := map[string]ownedPlaylist{"Happy Mix": {ID: "3", Name: "Happy Mix", Display: "Happy Mix · ann", Marked: true}}
+	if a, err := writePlaylist("ann", "Happy Mix", []string{"s1"}, existing); err != nil || a != "updated" || len(calls) != 1 {
+		t.Fatalf("%q %v %v", a, err, calls)
 	}
-	if a, err := writePlaylist("ann", "Sad Mix", []string{"s1"}, existing); err != nil || a != "created" {
-		t.Fatalf("%q %v", a, err)
+	if q := calls[0].Query(); q.Get("playlistId") != "3" || q.Get("name") != "" {
+		t.Fatalf("%v", calls[0])
 	}
-	up, _ := url.Parse(calls[0])
-	cr, _ := url.Parse(calls[1])
-	if len(calls) != 2 || up.Query().Get("playlistId") != "3" || up.Query().Get("name") != "" ||
-		cr.Path != "createPlaylist" || cr.Query().Get("name") != "Sad Mix · ann" {
+	calls = nil
+	if a, err := writePlaylist("ann", "Sad Mix", []string{"s1"}, existing); err != nil || a != "created" || len(calls) != 2 {
+		t.Fatalf("%q %v %v", a, err, calls)
+	}
+	cr, up := calls[0].Query(), calls[1].Query()
+	if cr.Get("name") != "Sad Mix · ann" || calls[1].Path != "updatePlaylist" || up.Get("playlistId") != "7" ||
+		up.Get("comment") != playlistComment || up.Get("name") != "" {
 		t.Fatalf("%v", calls)
 	}
+}
+
+// REQ playlist ownership: the plugin touches only playlists it wrote. A
+// marked playlist is found whatever owner name it carries (the user was
+// renamed in Navidrome) and renamed; a user's own playlist named like one of
+// the plugin's under another suffix is left alone.
+func TestMarkedPlaylistsSurviveAUserRename(t *testing.T) {
+	old := subsonicFunc
+	t.Cleanup(func() { subsonicFunc = old })
+	var calls []*url.URL
+	subsonicFunc = func(uri string) (string, error) {
+		u, _ := url.Parse(uri)
+		calls = append(calls, u)
+		if u.Path == "getPlaylists" {
+			return `{"subsonic-response":{"status":"ok","playlists":{"playlist":[
+				{"id":"1","name":"Discover Weekly · xiaden","owner":"lucian","comment":"` + playlistComment + `"},
+				{"id":"2","name":"Hidden Gems · live","owner":"lucian"},
+				{"id":"3","name":"Hidden Gems · lucian","owner":"lucian","comment":"` + playlistComment + `"}]}}}`, nil
+		}
+		return `{"subsonic-response":{"status":"ok"}}`, nil
+	}
+	owned, err := ownedPlaylists("lucian")
+	if err != nil || len(owned) != 2 || owned["Discover Weekly"].ID != "1" || owned["Hidden Gems"].ID != "3" {
+		t.Fatalf("%+v %v", owned, err)
+	}
+	calls = nil
+	if a, err := writePlaylist("lucian", "Discover Weekly", []string{"s"}, owned); err != nil || a != "updated and renamed" {
+		t.Fatalf("%q %v", a, err)
+	}
+	if q := calls[1].Query(); q.Get("playlistId") != "1" || q.Get("name") != "Discover Weekly · lucian" || q.Get("comment") != "" {
+		t.Fatalf("%v", calls)
+	}
+}
+
+// describedStats is the played tracks the plays step left for describe.
+func describedStats(t *testing.T) []playStat {
+	t.Helper()
+	raw, ok, _ := kvGet(describeKey("ann"))
+	var st describeState
+	if !ok || json.Unmarshal(raw, &st) != nil {
+		t.Fatal("no describe state in the KV store")
+	}
+	return st.Stats
 }
 
 // fakeQueue records enqueued jobs so a test can run them in order.
@@ -643,7 +694,10 @@ func TestMoodMixesSeedFromHistory(t *testing.T) {
 	}
 	q := fakeQueue(t)
 	user := userConfig{Username: "ann", Moods: []string{"happy", "Sad", "bogus"}, EnabledTypes: []string{"familiar"}}
-	if err := enqueue(job{Kind: "describe", User: user, Stats: stats}); err != nil {
+	if err := saveJSON(describeKey("ann"), describeState{Stats: stats}); err != nil {
+		t.Fatal(err)
+	}
+	if err := enqueue(job{Kind: "describe", User: user}); err != nil {
 		t.Fatal(err)
 	}
 	if kinds := strings.Join(drain(t, q), ","); kinds != "describe,generate,mood,mood,write,commit" {
@@ -780,7 +834,9 @@ func TestGenreCleanupDeletesOnlyOwnStaleMixes(t *testing.T) {
 		return `{"subsonic-response":{"status":"ok"}}`, nil
 	}
 	keep := map[string]bool{"Your Metal Mix": true, "Discover Weekly": true}
-	cleanupGenreMixes("ann", true, []string{"Your Metal Mix"}, keep)
+	if err := cleanupGenreMixes("ann", true, []string{"Your Metal Mix"}, keep); err != nil {
+		t.Fatal(err)
+	}
 	if strings.Join(deleted, ",") != "1" {
 		t.Fatalf("first run deleted %v", deleted)
 	}
@@ -789,12 +845,12 @@ func TestGenreCleanupDeletesOnlyOwnStaleMixes(t *testing.T) {
 	}
 	// An empty genre answer while genre mixes are on is not trusted.
 	deleted = nil
-	cleanupGenreMixes("ann", true, nil, map[string]bool{"Discover Weekly": true})
+	_ = cleanupGenreMixes("ann", true, nil, map[string]bool{"Discover Weekly": true})
 	if len(deleted) != 0 || string(kv[genreMixesKeyPrefix+"ann"]) != `["Your Metal Mix"]` {
 		t.Fatalf("empty answer deleted %v / recorded %s", deleted, kv[genreMixesKeyPrefix+"ann"])
 	}
 	// Next run: Metal drops out for Rock; the old-looking Road Trip mix is never touched.
-	cleanupGenreMixes("ann", true, []string{"Your Rock Mix"}, map[string]bool{"Your Rock Mix": true, "Discover Weekly": true})
+	_ = cleanupGenreMixes("ann", true, []string{"Your Rock Mix"}, map[string]bool{"Your Rock Mix": true, "Discover Weekly": true})
 	if strings.Join(deleted, ",") != "2" {
 		t.Fatalf("second run deleted %v", deleted)
 	}
@@ -957,5 +1013,151 @@ func TestUntaggedPlayedTracksLeftOut(t *testing.T) {
 	drain(t, q)
 	if len(gen.Plays) != 1 || gen.Plays[0].Track.Artist != "A" {
 		t.Fatalf("%+v", gen.Plays)
+	}
+}
+
+// REQ genre cleanup: a stale mix whose delete fails stays recorded, so a
+// later run deletes it, and the job fails so the queue retries it.
+func TestGenreCleanupRetriesAFailedDelete(t *testing.T) {
+	kv := fakeKV{genreMixesKeyPrefix + "ann": []byte(`["Your Jazz Mix"]`)}
+	withKV(t, kv)
+	old := subsonicFunc
+	t.Cleanup(func() { subsonicFunc = old })
+	fail := true
+	var deleted []string
+	subsonicFunc = func(uri string) (string, error) {
+		u, _ := url.Parse(uri)
+		switch u.Path {
+		case "getPlaylists":
+			return `{"subsonic-response":{"status":"ok","playlists":{"playlist":[
+				{"id":"1","name":"Your Jazz Mix · ann","owner":"ann","comment":"` + playlistComment + `"}]}}}`, nil
+		case "deletePlaylist":
+			if fail {
+				return `{"subsonic-response":{"status":"failed","error":{"code":0,"message":"busy"}}}`, nil
+			}
+			deleted = append(deleted, u.Query().Get("id"))
+		}
+		return `{"subsonic-response":{"status":"ok"}}`, nil
+	}
+	if err := cleanupGenreMixes("ann", true, []string{"Your Rock Mix"}, map[string]bool{"Your Rock Mix": true}); err == nil {
+		t.Fatal("want an error so the queue retries")
+	}
+	if got := string(kv[genreMixesKeyPrefix+"ann"]); got != `["Your Rock Mix","Your Jazz Mix"]` {
+		t.Fatalf("recorded %s", got)
+	}
+	fail = false
+	if err := cleanupGenreMixes("ann", true, []string{"Your Rock Mix"}, map[string]bool{"Your Rock Mix": true}); err != nil ||
+		strings.Join(deleted, ",") != "1" || string(kv[genreMixesKeyPrefix+"ann"]) != `["Your Rock Mix"]` {
+		t.Fatalf("%v deleted %v recorded %s", err, deleted, kv[genreMixesKeyPrefix+"ann"])
+	}
+}
+
+// REQ min_songs: a playlist is written only with at least min_songs songs
+// found in this library; Nomarr checks the count before matching, so the
+// plugin checks again after, and a shorter result leaves the old one as it was.
+func TestMinSongsHoldsAfterMatching(t *testing.T) {
+	enrolledConfig(t)
+	old := subsonicFunc
+	t.Cleanup(func() { subsonicFunc = old })
+	wrote := false
+	subsonicFunc = func(uri string) (string, error) {
+		wrote = wrote || strings.HasPrefix(uri, "createPlaylist")
+		return `{"subsonic-response":{"status":"ok"}}`, nil
+	}
+	five := 5
+	payload, _ := json.Marshal(job{Kind: "commit", User: userConfig{Username: "ann", MinSongs: &five}, Name: "Hidden Gems",
+		IDs: []string{"a", "b"}, MinSongsApply: true})
+	if a, err := runJob(payload); err != nil || a != "skipped" || wrote {
+		t.Fatalf("%q %v wrote=%t", a, err, wrote)
+	}
+	// A mood mix asks for max_songs, not min_songs, and is written short.
+	payload, _ = json.Marshal(job{Kind: "commit", User: userConfig{Username: "ann", MinSongs: &five}, Name: "Happy Mix", IDs: []string{"a", "b"}})
+	if a, err := runJob(payload); err != nil || !wrote {
+		t.Fatalf("mood mix: %q %v wrote=%t", a, err, wrote)
+	}
+}
+
+// REQ playlist ownership: a recorded genre mix name that now belongs to a
+// playlist the user made (no plugin comment, made after marking began) is
+// never deleted.
+func TestGenreCleanupSparesTheUsersOwnPlaylist(t *testing.T) {
+	kv := fakeKV{genreMixesKeyPrefix + "ann": []byte(`["Your Jazz Mix"]`)}
+	withKV(t, kv)
+	old := subsonicFunc
+	t.Cleanup(func() { subsonicFunc = old })
+	subsonicFunc = func(uri string) (string, error) {
+		if strings.HasPrefix(uri, "deletePlaylist") {
+			t.Fatalf("deleted the user's playlist: %s", uri)
+		}
+		return `{"subsonic-response":{"status":"ok","playlists":{"playlist":[
+			{"id":"1","name":"Your Jazz Mix","owner":"ann","created":"2027-01-05T10:00:00Z"}]}}}`, nil
+	}
+	if err := cleanupGenreMixes("ann", true, []string{"Your Rock Mix"}, map[string]bool{"Your Rock Mix": true}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// REQ task payload: Navidrome refuses a task payload over 1 MB
+// (plugins/host_taskqueue.go maxPayloadSize), so a heavy month (5000 mood
+// history entries) is parked in the KV store and every queued job stays small.
+func TestHeavyHistoryStaysOutOfTheTaskPayload(t *testing.T) {
+	enrolledConfig(t)
+	stats := make([]playStat, 6000)
+	for i := range stats {
+		stats[i] = playStat{ID: fmt.Sprintf("%022d", i), Count: 9000 - i, Last: 1797000000, Recent: []int64{1797000000, 1796999000}}
+	}
+	if err := saveJSON(describeKey("ann"), describeState{Stats: stats}); err != nil {
+		t.Fatal(err)
+	}
+	withMatch(t, func(refs []types.SongRef, o host.MatchOptions) ([]*types.Track, error) {
+		out := make([]*types.Track, len(refs))
+		for i, r := range refs {
+			out[i] = &types.Track{ID: r.ID, Title: "A fairly long track title " + r.ID, Artist: "Some Artist", Album: "Some Album", AlbumArtist: "Some Artist"}
+		}
+		return out, nil
+	})
+	oldNow := nowFunc
+	t.Cleanup(func() { nowFunc = oldNow })
+	clock := time.Unix(0, 0)
+	nowFunc = func() time.Time { clock = clock.Add(time.Millisecond); return clock }
+	q := fakeQueue(t)
+	payload, _ := json.Marshal(job{Kind: "describe", User: userConfig{Username: "ann", EnabledTypes: []string{}}})
+	for steps := 0; ; steps++ {
+		if _, err := runJob(payload); err != nil {
+			t.Fatal(err)
+		}
+		var j job
+		_ = json.Unmarshal((*q)[len(*q)-1], &j)
+		if j.Kind != "describe" {
+			break
+		}
+		payload = (*q)[len(*q)-1]
+		*q = (*q)[:len(*q)-1]
+	}
+	for _, p := range *q {
+		if len(p) > 4096 {
+			t.Fatalf("queued payload %d bytes", len(p))
+		}
+	}
+	h, ok, err := loadHistory("ann")
+	if err != nil || !ok || len(h) != maxMoodHistory || len(*q) != len(allMoods) {
+		t.Fatalf("history %d ok=%t err=%v jobs=%d", len(h), ok, err, len(*q))
+	}
+}
+
+// REQ credentials: the Bearer key and Access token go only to the Nomarr
+// that issued them; a changed nomarr_url needs a new enrolment.
+func TestCredentialsStayWithTheirNomarr(t *testing.T) {
+	m := map[string]string{"nomarr_url": "https://elsewhere.example.net"}
+	withConfig(t, m)
+	if _, err := loadConfig(); err == nil || !strings.Contains(err.Error(), "nomarr_url changed") {
+		t.Fatalf("%v", err)
+	}
+}
+
+// REQ log hygiene: an error body cut to length never splits a character.
+func TestTruncateKeepsCharactersWhole(t *testing.T) {
+	if got := truncate([]byte("ab·cd"), 3); got != "ab…" {
+		t.Fatalf("%q", got)
 	}
 }

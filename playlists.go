@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/navidrome/navidrome/plugins/pdk/go/host"
+	"github.com/navidrome/navidrome/plugins/pdk/go/pdk"
 )
 
 const (
@@ -161,22 +162,44 @@ func subsonicAs(endpoint string, params url.Values, username string) (map[string
 // an admin every user's playlists, and without the owner they all look the
 // same. Inside the plugin (Nomarr's answer, the genre record, mood names)
 // playlists go by their base name; the owner is added only when writing.
-const ownerSeparator = " · "
+//
+// Every playlist the plugin writes also carries playlistComment. The comment,
+// not the name, is what marks a playlist as the plugin's: a user's own
+// playlist that happens to share a name is never touched, and a playlist
+// whose owner was renamed in Navidrome ("· xiaden" now owned by lucian) is
+// still found and renamed.
+const (
+	ownerSeparator  = " · "
+	playlistComment = "Made by Nomarr from your listening; its tracks are replaced on every run."
+	playlistMarker  = "Made by Nomarr"
+)
 
 func ownedName(base, username string) string { return base + ownerSeparator + username }
 
 // ownedPlaylists maps base name to the user's playlist with that name. Public
 // playlists of other users are left out, so they are never overwritten. A
-// playlist still under its base name (written before names carried the owner)
-// is used only when there is none with the owner's name, and gets renamed.
+// marked playlist wins over an unmarked one; an unmarked one is used only
+// when it carries the owner's name or is still under its base name (written
+// before playlists were marked), and gets marked when next written.
 func ownedPlaylists(username string) (map[string]ownedPlaylist, error) {
 	list, err := ownedPlaylistList(username)
 	if err != nil {
 		return nil, err
 	}
+	rank := func(p ownedPlaylist) int {
+		switch {
+		case p.Marked && p.Display == ownedName(p.Name, username):
+			return 3
+		case p.Marked:
+			return 2
+		case p.Display == ownedName(p.Name, username):
+			return 1
+		}
+		return 0
+	}
 	owned := make(map[string]ownedPlaylist, len(list))
 	for _, p := range list {
-		if prev, ok := owned[p.Name]; ok && prev.Display == ownedName(p.Name, username) {
+		if prev, ok := owned[p.Name]; ok && rank(prev) >= rank(p) {
 			continue
 		}
 		owned[p.Name] = p
@@ -189,8 +212,12 @@ type ownedPlaylist struct {
 	Name    string // base name, without the owner
 	Display string // the name in Navidrome
 	Created time.Time
+	Marked  bool // carries playlistComment: written by the plugin
 }
 
+// ownedPlaylistList lists the user's own playlists that the plugin may have
+// written: marked ones (any owner suffix), and unmarked ones under the base
+// name or the owner's name.
 func ownedPlaylistList(username string) ([]ownedPlaylist, error) {
 	resp, err := subsonicAs("getPlaylists", url.Values{}, username)
 	if err != nil {
@@ -202,6 +229,7 @@ func ownedPlaylistList(username string) ([]ownedPlaylist, error) {
 			Name    string `json:"name"`
 			Owner   string `json:"owner"`
 			Created string `json:"created"`
+			Comment string `json:"comment"`
 		} `json:"playlist"`
 	}
 	if raw, ok := resp["playlists"]; ok {
@@ -212,18 +240,31 @@ func ownedPlaylistList(username string) ([]ownedPlaylist, error) {
 	out := make([]ownedPlaylist, 0, len(body.Playlist))
 	suffix := ownerSeparator + username
 	for _, p := range body.Playlist {
-		if strings.EqualFold(p.Owner, username) {
-			created, _ := time.Parse(time.RFC3339Nano, p.Created)
-			out = append(out, ownedPlaylist{ID: p.ID, Name: strings.TrimSuffix(p.Name, suffix), Display: p.Name, Created: created})
+		if !strings.EqualFold(p.Owner, username) {
+			continue
 		}
+		created, _ := time.Parse(time.RFC3339Nano, p.Created)
+		op := ownedPlaylist{ID: p.ID, Name: p.Name, Display: p.Name, Created: created,
+			Marked: strings.HasPrefix(p.Comment, playlistMarker)}
+		switch {
+		case strings.HasSuffix(p.Name, suffix):
+			op.Name = strings.TrimSuffix(p.Name, suffix)
+		case op.Marked:
+			if i := strings.LastIndex(p.Name, ownerSeparator); i > 0 {
+				op.Name = p.Name[:i] // written for the owner's earlier username
+			}
+		case strings.Contains(p.Name, ownerSeparator):
+			continue // the user's own, or another name's: never the plugin's to touch
+		}
+		out = append(out, op)
 	}
 	return out, nil
 }
 
 // writePlaylist creates the playlist under the owner's name, or replaces the
 // tracks of the user's existing playlist with that base name, keeping its id
-// (players keep favourites and pins by id). One still under its base name is
-// renamed to carry the owner.
+// (players keep favourites and pins by id). It then names and marks it when
+// either is missing.
 func writePlaylist(username, base string, ids []string, existing map[string]ownedPlaylist) (string, error) {
 	name := ownedName(base, username)
 	params := url.Values{}
@@ -238,14 +279,34 @@ func writePlaylist(username, base string, ids []string, existing map[string]owne
 	for _, id := range ids {
 		params.Add("songId", id)
 	}
-	if _, err := subsonicAs("createPlaylist", params, username); err != nil {
+	resp, err := subsonicAs("createPlaylist", params, username)
+	if err != nil {
 		return "", err
 	}
-	if ok && p.Display != name {
-		if _, err := subsonicAs("updatePlaylist", url.Values{"playlistId": {p.ID}, "name": {name}}, username); err != nil {
-			return "", fmt.Errorf("renaming %q: %w", p.Display, err)
+	if !ok {
+		var created struct {
+			ID string `json:"id"`
 		}
-		action = "updated and renamed"
+		_ = json.Unmarshal(resp["playlist"], &created)
+		if created.ID == "" {
+			logf(pdk.LogWarn, "user %s: createPlaylist returned no id for %q; it is marked on the next run", username, name)
+			return action, nil
+		}
+		p = ownedPlaylist{ID: created.ID, Display: name}
+	}
+	update := url.Values{"playlistId": {p.ID}}
+	if p.Display != name {
+		update.Set("name", name)
+		action += " and renamed"
+	}
+	if !p.Marked {
+		update.Set("comment", playlistComment)
+	}
+	if len(update) == 1 {
+		return action, nil
+	}
+	if _, err := subsonicAs("updatePlaylist", update, username); err != nil {
+		return "", fmt.Errorf("naming %q: %w", p.Display, err)
 	}
 	return action, nil
 }

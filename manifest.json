@@ -1,7 +1,7 @@
 {
   "name": "nomarr",
   "author": "xiaden",
-  "version": "0.13.2",
+  "version": "0.14.0",
   "description": "Nomarr audio-similarity Instant Mix, scheduled personal playlists and mood mixes",
   "website": "https://github.com/xiaden/nomarr-navidrome-plugin",
   "permissions": {
@@ -57,7 +57,7 @@
         "backbone_id": {
           "type": "string",
           "title": "ML Backbone",
-          "description": "Vector backbone identifier used for similarity search (e.g. effnet, effnet-discogs)",
+          "description": "Vector backbone identifier used for similarity search (e.g. effnet, musicnn, yamnet)",
           "default": "effnet"
         },
         "pp_enabled": {
@@ -111,7 +111,7 @@
               "min_songs": {
                 "type": "integer",
                 "title": "Min Songs",
-                "description": "Minimum number of songs required to create a playlist. Default: 10.",
+                "description": "Minimum number of songs, found in this library, required to write a playlist. Default: 10.",
                 "minimum": 1,
                 "default": 10
               },

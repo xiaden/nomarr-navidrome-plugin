@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/url"
 	"regexp"
 	"strings"
@@ -18,7 +20,9 @@ import (
 //
 //   - names it recorded as genre mixes on an earlier run (KV genre-mixes/<user>);
 //   - before any record exists, a one-time sweep: owned playlists named
-//     "Your … Mix", created since the plugin first wrote playlists.
+//     "Your … Mix" that carry the plugin's comment, or that were written in
+//     the days before playlists carried it (pluginPlaylistsSince to
+//     playlistMarkedSince).
 //
 // Mood mixes ("Happy Mix") and every playlist in this run's answer are kept.
 
@@ -28,26 +32,31 @@ const genreMixesKeyPrefix = "genre-mixes/"
 // Navidrome; the one-time sweep ignores anything older.
 var pluginPlaylistsSince = time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)
 
+// playlistMarkedSince is when the plugin started marking its playlists
+// (0.14.0); an unmarked "Your … Mix" made after it is the user's own.
+var playlistMarkedSince = time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC)
+
 var genreMixName = regexp.MustCompile(`^Your .+ Mix$`)
 
 func isGenreType(t string) bool { return strings.HasPrefix(t, "genre_") || t == "genre" }
 
 // cleanupGenreMixes deletes the user's stale genre mixes and records this
-// run's set. keep holds every playlist name in this run's answer.
+// run's set. keep holds every playlist name in this run's answer. A mix whose
+// delete fails stays in the record, so a later run deletes it, and the error
+// makes the queue retry the cleanup.
 //
 // An empty genre set while genre mixes are on is not trusted: it is more
 // likely a Nomarr fault than every genre dropping out at once, so nothing is
 // deleted or recorded.
-func cleanupGenreMixes(username string, enabled bool, genre []string, keep map[string]bool) {
+func cleanupGenreMixes(username string, enabled bool, genre []string, keep map[string]bool) error {
 	if enabled && len(genre) == 0 {
 		logf(pdk.LogWarn, "user %s: Nomarr returned no genre mixes; keeping the existing ones", username)
-		return
+		return nil
 	}
 	key := genreMixesKeyPrefix + username
 	raw, recorded, err := kvGet(key)
 	if err != nil {
-		logf(pdk.LogWarn, "user %s: reading recorded genre mixes: %v; no cleanup this run", username, err)
-		return
+		return fmt.Errorf("reading recorded genre mixes: %w", err)
 	}
 	var previous []string
 	if recorded {
@@ -55,30 +64,31 @@ func cleanupGenreMixes(username string, enabled bool, genre []string, keep map[s
 	}
 	owned, err := ownedPlaylistList(username)
 	if err != nil {
-		logf(pdk.LogWarn, "user %s: listing playlists for genre cleanup: %v", username, err)
-		return
+		return fmt.Errorf("listing playlists for genre cleanup: %w", err)
 	}
 	stale := map[string]bool{}
 	for _, n := range previous {
 		stale[n] = true
 	}
+	record := append([]string{}, genre...)
+	var failed []error
 	for _, p := range owned {
-		gone := stale[p.Name] ||
-			(!recorded && genreMixName.MatchString(p.Name) && !p.Created.Before(pluginPlaylistsSince))
-		if !gone || keep[p.Name] {
+		// The plugin's own: marked, or unmarked from the days before marking.
+		ours := p.Marked || (!p.Created.Before(pluginPlaylistsSince) && p.Created.Before(playlistMarkedSince))
+		sweep := !recorded && genreMixName.MatchString(p.Name)
+		if !ours || !(stale[p.Name] || sweep) || keep[p.Name] {
 			continue
 		}
 		if _, err := subsonicAs("deletePlaylist", url.Values{"id": {p.ID}}, username); err != nil {
-			logf(pdk.LogWarn, "user %s: deleting old genre mix %q: %v", username, p.Name, err)
+			failed = append(failed, fmt.Errorf("deleting old genre mix %q: %w", p.Name, err))
+			record = append(record, p.Name)
 			continue
 		}
 		logf(pdk.LogInfo, "user %s: deleted genre mix %q, which Nomarr no longer returns", username, p.Name)
 	}
-	if genre == nil {
-		genre = []string{}
-	}
-	out, _ := json.Marshal(genre)
+	out, _ := json.Marshal(record)
 	if err := kvSet(key, out); err != nil {
-		logf(pdk.LogWarn, "user %s: recording genre mixes: %v", username, err)
+		failed = append(failed, fmt.Errorf("recording genre mixes: %w", err))
 	}
+	return errors.Join(failed...)
 }

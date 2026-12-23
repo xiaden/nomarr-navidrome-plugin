@@ -114,10 +114,11 @@ func parseUsers(raw string) ([]userConfig, error) {
 	out := users[:0]
 	for _, u := range users {
 		u.Username = strings.TrimSpace(u.Username)
-		if u.Username == "" || seen[u.Username] {
+		// Navidrome usernames are case-insensitive.
+		if u.Username == "" || seen[strings.ToLower(u.Username)] {
 			continue
 		}
-		seen[u.Username] = true
+		seen[strings.ToLower(u.Username)] = true
 		out = append(out, u)
 	}
 	return out, nil
