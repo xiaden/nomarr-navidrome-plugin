@@ -1,5 +1,6 @@
 version: '1'
 source: .
-hosts_file: release-hosts.txt
-package: nomarr-lan.ndp
+# No hosts_file: the package ships manifest.json's requiredHosts ["*"] (any
+# Nomarr); release-hosts.txt stays for `make package NOMARR_HOSTS=...` pins.
+package: nomarr.ndp
 version_symbol: main.pluginVersion
