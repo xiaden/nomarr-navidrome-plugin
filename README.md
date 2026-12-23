@@ -115,10 +115,12 @@ listed, so a pinned LAN build also lists the Docker network's subnet
 (`docker network inspect <net> --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}'`).
 The output is `dist/nomarr[-NAME].ndp`, and `dist/` is not committed.
 
-Releases come from GitHub Actions (`.github/workflows/`): `build.yml` tests
-and packages every push and pull request, and `make release V=X.Y.Z` runs
-`create-release.yml`, which sets the version in `manifest.json` and `main.go`,
-tags `vX.Y.Z` and attaches the package.
+GitHub is a push mirror of the Gitea forge, which holds `main` and the tags.
+To release, set the version in `manifest.json` and `main.go`, add its
+`CHANGELOG.md` section, commit, and push a `vX.Y.Z` tag to the forge. The
+mirror carries the tag to GitHub, where `create-release.yml` builds
+`nomarr.ndp` and publishes the release with that changelog section as its
+notes. `build.yml` tests and packages every push and pull request.
 
 On the Gitea forge the same package is built by Mana's Navidrome plugin unit
 (`.forge/packages/navidrome/nomarr/plugin.yaml`; checks in

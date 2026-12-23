@@ -46,8 +46,9 @@ package: test build
 clean:
 	rm -rf $(DIST_DIR)
 
-# Trigger the GitHub release workflow: make release V=1.2.3 [BETA=1]
+# Releases: set the version in manifest.json and main.go, add its CHANGELOG
+# section, commit, then tag vX.Y.Z on the Gitea forge. Mana releases it there,
+# and the push mirror carries the tag to GitHub, where create-release.yml
+# releases it.
 release:
-	@if [[ ! "$${V}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$$ ]]; then echo "Usage: make release V=X.Y.Z [BETA=N]"; exit 1; fi
-	gh workflow run create-release.yml -f version=$${V} -f beta=$(BETA)
-	@echo "Release workflow triggered. Progress: gh run list --workflow=create-release.yml"
+	@echo "Tag vX.Y.Z on the Gitea forge (git tag -a vX.Y.Z && git push origin vX.Y.Z); see README Build."

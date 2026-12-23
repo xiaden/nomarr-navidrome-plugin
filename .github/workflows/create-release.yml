@@ -1,17 +1,12 @@
 name: Create Release
 
+# GitHub is a push mirror of the Gitea forge, which owns main and the tags:
+# this workflow never commits or tags. A vX.Y.Z tag arriving through the
+# mirror builds the standard package and publishes the GitHub release, with
+# that version's CHANGELOG.md section as its notes.
 on:
-  workflow_dispatch:
-    inputs:
-      version:
-        description: "Release version (e.g. 1.2.3, without the 'v' prefix)"
-        required: true
-        type: string
-      beta:
-        description: "Beta number (1, 2, 3...). Leave empty for a stable release"
-        required: false
-        type: string
-        default: ""
+  push:
+    tags: ["v*"]
 
 permissions:
   contents: write
@@ -20,67 +15,54 @@ jobs:
   create-release:
     name: Create Release
     runs-on: ubuntu-latest
-    # GitHub only: on the Gitea forge, the forge contract handles builds.
+    # GitHub only: on the Gitea forge, Mana's Navidrome unit makes the release.
     if: github.server_url == 'https://github.com'
     steps:
-      - name: Validate version format
-        env:
-          VERSION: ${{ inputs.version }}
-        run: |
-          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Invalid version format '$VERSION'. Use X.Y.Z (e.g. 1.2.3)"
-            exit 1
-          fi
-
-      - name: Compute full version
-        env:
-          VERSION: ${{ inputs.version }}
-          BETA: ${{ inputs.beta }}
-        run: |
-          if [[ -n "$BETA" && "$BETA" != "0" ]]; then VERSION="${VERSION}-beta-${BETA}"; fi
-          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
-
       - name: Check out code
         uses: actions/checkout@v6
 
-      - name: Check tag does not already exist
+      - name: Check the tag matches the version
         run: |
-          if git ls-remote --tags origin "refs/tags/v${VERSION}" | grep -q .; then
-            echo "::error::Tag v${VERSION} already exists"
-            exit 1
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} is not vX.Y.Z"; exit 1
+          fi
+          if [[ "$(jq -r .version manifest.json)" != "$VERSION" ]]; then
+            echo "::error::manifest.json version $(jq -r .version manifest.json) does not match ${GITHUB_REF_NAME}"; exit 1
+          fi
+          grep -q "var pluginVersion = \"${VERSION}\"" main.go || { echo "::error::main.go pluginVersion does not match"; exit 1; }
+          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
+
+      - name: Skip when the release exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "v${VERSION}" >/dev/null 2>&1; then
+            echo "Release v${VERSION} already exists"; echo "SKIP=1" >> "$GITHUB_ENV"
           fi
 
       - name: Set up Go
+        if: env.SKIP != '1'
         uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
 
-      - name: Set the version in manifest.json and main.go
-        run: |
-          jq --arg v "$VERSION" '.version = $v' manifest.json > manifest.tmp && mv manifest.tmp manifest.json
-          sed -i -E "s/^var pluginVersion = \"[^\"]*\"/var pluginVersion = \"${VERSION}\"/" main.go
-          grep -q "var pluginVersion = \"${VERSION}\"" main.go
-
       - name: Run tests
+        if: env.SKIP != '1'
         run: make test
 
       - name: Build and package plugin
+        if: env.SKIP != '1'
         run: make package
 
-      - name: Commit, tag, and push
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add manifest.json main.go
-          git commit --allow-empty -m "Release v${VERSION}"
-          git tag "v${VERSION}"
-          git push origin main "v${VERSION}"
-
       - name: Create GitHub release
+        if: env.SKIP != '1'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          awk -v h="## ${VERSION}" 'index($0, h) == 1 {f=1; next} /^## /{f=0} f' CHANGELOG.md > notes.md
+          [[ -s notes.md ]] || echo "See CHANGELOG.md." > notes.md
           PRERELEASE=""
-          if [[ "$VERSION" == *-beta-* ]]; then PRERELEASE="--prerelease"; fi
-          gh release create "v${VERSION}" dist/nomarr.ndp \
-            --title "v${VERSION}" --generate-notes $PRERELEASE
+          if [[ "$VERSION" == *-* ]]; then PRERELEASE="--prerelease"; fi
+          gh release create "v${VERSION}" dist/nomarr.ndp --verify-tag \
+            --title "v${VERSION}" --notes-file notes.md $PRERELEASE
