@@ -90,7 +90,7 @@ Stuck? See [Troubleshooting](#troubleshooting).
 
 ## Build
 
-Needs Go 1.25 (the Makefile pins `GOTOOLCHAIN=go1.25.5`), `make`, `jq` and `zip`.
+Needs Go 1.27 (the Makefile pins `GOTOOLCHAIN=go1.27.5`; `go.mod` names the same toolchain), `make`, `jq` and `zip`.
 
 The hosts the plugin may call are fixed in its manifest when you package it.
 Navidrome refuses every other host, so each deployment gets its own build:

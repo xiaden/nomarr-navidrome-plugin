@@ -14,7 +14,7 @@
 SHELL       := /usr/bin/env bash
 
 GO          ?= go
-export GOTOOLCHAIN ?= go1.25.5
+export GOTOOLCHAIN ?= go1.27.5
 DIST_DIR    := dist
 WASM_OUT    := $(DIST_DIR)/plugin.wasm
 NAME        ?=
