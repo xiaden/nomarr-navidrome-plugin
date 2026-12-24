@@ -117,8 +117,10 @@ The output is `dist/nomarr[-NAME].ndp`, and `dist/` is not committed.
 
 GitHub is a push mirror of the Gitea forge, which holds `main` and the tags.
 To release, set the version in `manifest.json` and `main.go`, add its
-`CHANGELOG.md` section, commit, and push a `vX.Y.Z` tag to the forge. The
-mirror carries the tag to GitHub, where `create-release.yml` builds
+`CHANGELOG.md` section, commit, tag `vX.Y.Z`, and push both in one push
+(`git push origin main vX.Y.Z`). Two pushes seconds apart start two mirror
+syncs that can collide, and the tag then misses GitHub (re-sync the mirror
+in the repo settings). The mirror carries the tag to GitHub, where `create-release.yml` builds
 `nomarr.ndp` and publishes the release with that changelog section as its
 notes. `build.yml` tests and packages every push and pull request.
 
