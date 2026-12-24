@@ -43,6 +43,8 @@ type generateRequest struct {
 	MaxSongs          *int        `json:"max_songs,omitempty"`
 	MinSongs          *int        `json:"min_songs,omitempty"`
 	MaxGenrePlaylists *int        `json:"max_genre_playlists,omitempty"` // genre only
+	Season            string      `json:"season,omitempty"`              // seasonal only
+	SeasonalSongs     string      `json:"seasonal_songs,omitempty"`      // "include" for seasonal "always"; unset = Nomarr's "exclude"
 }
 
 type generatedPlaylist struct {

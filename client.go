@@ -127,6 +127,29 @@ func postJSON(cfg pluginConfig, path string, body, out any, timeout time.Duratio
 	return lastErr
 }
 
+// getJSON reads path on Nomarr into out, once (the queue retries a failure).
+func getJSON(cfg pluginConfig, path string, out any, timeout time.Duration) error {
+	h := requestHeaders(cfg)
+	delete(h, "Content-Type")
+	resp, err := sendFunc(host.HTTPRequest{
+		Method:            "GET",
+		URL:               cfg.BaseURL + path,
+		Headers:           h,
+		TimeoutMs:         int32(timeout / time.Millisecond),
+		NoFollowRedirects: true,
+	})
+	if err != nil {
+		return fmt.Errorf("GET %s: %w", path, err)
+	}
+	if err := classify(resp); err != nil {
+		return fmt.Errorf("GET %s: %w", path, err)
+	}
+	if err := json.Unmarshal(resp.Body, out); err != nil {
+		return fmt.Errorf("GET %s: decoding response: %w", path, err)
+	}
+	return nil
+}
+
 func isJSON(resp *host.HTTPResponse) bool {
 	for k, v := range resp.Headers {
 		if strings.EqualFold(k, "Content-Type") {

@@ -47,13 +47,14 @@ var (
 )
 
 type job struct {
-	Kind  string           `json:"kind"`
-	User  userConfig       `json:"user"`
-	Plays []trackPlay      `json:"plays,omitempty"`
-	Name  string           `json:"name,omitempty"`
-	Songs []songDescriptor `json:"songs,omitempty"`
-	Mood  string           `json:"mood,omitempty"`
-	Type  string           `json:"type,omitempty"` // generate: the one playlist type asked for
+	Kind   string           `json:"kind"`
+	User   userConfig       `json:"user"`
+	Plays  []trackPlay      `json:"plays,omitempty"`
+	Name   string           `json:"name,omitempty"`
+	Songs  []songDescriptor `json:"songs,omitempty"`
+	Mood   string           `json:"mood,omitempty"`
+	Type   string           `json:"type,omitempty"`   // generate: the one playlist type asked for
+	Season string           `json:"season,omitempty"` // generate: the season of a "seasonal" playlist
 
 	// plays: set on the first step of a night's count, which starts afresh.
 	// The count itself lives in the KV store (playCount), not in the payload,
@@ -124,6 +125,8 @@ func runJob(payload []byte) (string, error) {
 		return describeJob(j)
 	case "generate":
 		return generateJob(cfg, j)
+	case "seasons":
+		return seasonsJob(cfg, j)
 	case "cleanup":
 		keep := make(map[string]bool, len(j.Keep))
 		for _, n := range j.Keep {
@@ -345,6 +348,11 @@ func describeJob(j job) (string, error) {
 			return "", err
 		}
 	}
+	// Seasonal mixes are written in their window and deleted after it, so
+	// this runs even without plays (it then only deletes).
+	if err := enqueue(job{Kind: "seasons", User: j.User, Plays: plays}); err != nil {
+		return "", err
+	}
 	return fmt.Sprintf("queued %d generate, %d mood", len(types), len(moods)), clearKey(j.User.Username, key)
 }
 
@@ -363,6 +371,11 @@ func generateJob(cfg pluginConfig, j job) (string, error) {
 	if j.Type == "genre" { // Nomarr refuses the genre cap for any other type
 		req.MaxGenrePlaylists = user.MaxGenrePlaylists
 	}
+	if j.Type == "seasonal" { // the season's own songs; seasonal_songs does not apply
+		req.Season = j.Season
+	} else {
+		req.SeasonalSongs = seasonalSongs(user)
+	}
 	err := postJSON(cfg, "/api/v1/navidrome/playlist/generate", req, &resp, generateTimeout, generateAttempts)
 	if err != nil {
 		return "", err
@@ -375,6 +388,11 @@ func generateJob(cfg pluginConfig, j job) (string, error) {
 			keep = append(keep, name)
 			if isGenreType(pl.PlaylistType) {
 				genre = append(genre, name)
+			}
+			if j.Type == "seasonal" {
+				if err := recordSeasonalMix(user.Username, j.Season, name); err != nil {
+					return "", err
+				}
 			}
 			if err := enqueue(job{Kind: "write", User: user, Name: pl.PlaylistName, Songs: pl.Songs, MinSongsApply: true}); err != nil {
 				return "", err

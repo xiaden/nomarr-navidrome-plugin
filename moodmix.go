@@ -29,6 +29,9 @@ type moodRequest struct {
 	Now     int64           `json:"now,omitempty"`
 	Mood    string          `json:"mood"`
 	Count   int             `json:"count"`
+	// SeasonalSongs is "include" for a user whose seasonal setting is
+	// "always"; unset leaves Nomarr's "exclude".
+	SeasonalSongs string `json:"seasonal_songs,omitempty"`
 }
 
 // historyEntry is one played track for mood seeding: Nomarr picks the plays
@@ -116,7 +119,7 @@ func moodMix(cfg pluginConfig, user userConfig, mood string, history []historyEn
 	}
 	var resp moodResponse
 	err = postJSON(cfg, "/api/v1/navidrome/mood-mix",
-		moodRequest{History: history, Now: nowFunc().Unix(), Mood: mood, Count: count}, &resp, moodTimeout, 1)
+		moodRequest{History: history, Now: nowFunc().Unix(), Mood: mood, Count: count, SeasonalSongs: seasonalSongs(user)}, &resp, moodTimeout, 1)
 	if isNomarrNotFound(err) {
 		return nil, false, nil
 	}

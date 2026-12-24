@@ -66,6 +66,10 @@ func cleanupGenreMixes(username string, enabled bool, genre []string, keep map[s
 	if err != nil {
 		return fmt.Errorf("listing playlists for genre cleanup: %w", err)
 	}
+	seasonal, err := seasonalMixes(username)
+	if err != nil {
+		return err
+	}
 	stale := map[string]bool{}
 	for _, n := range previous {
 		stale[n] = true
@@ -76,7 +80,7 @@ func cleanupGenreMixes(username string, enabled bool, genre []string, keep map[s
 		// The plugin's own: marked, or unmarked from the days before marking.
 		ours := p.Marked || (!p.Created.Before(pluginPlaylistsSince) && p.Created.Before(playlistMarkedSince))
 		sweep := !recorded && genreMixName.MatchString(p.Name)
-		if !ours || !(stale[p.Name] || sweep) || keep[p.Name] {
+		if !ours || !(stale[p.Name] || sweep) || keep[p.Name] || isSeasonalMix(seasonal, p.Name) {
 			continue
 		}
 		if _, err := subsonicAs("deletePlaylist", url.Values{"id": {p.ID}}, username); err != nil {

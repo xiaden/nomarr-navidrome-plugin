@@ -3,6 +3,14 @@
 All notable changes to the plugin. Versions follow [Semantic Versioning](https://semver.org/);
 before 1.0.0 a minor version may change behaviour.
 
+## 0.16.0 (2026-12-24)
+
+- Seasonal mixes (Nomarr #241): each user gets a season's mix ("Your
+  Christmas Mix") inside the season's window, set in Nomarr, and the plugin
+  deletes it when the window closes. Genre cleanup never deletes it.
+- Per-user `seasonal` setting: `in_season` (default), `always` (mixes all
+  year, seasonal songs allowed in everyday mixes) or `off`.
+
 ## 0.15.0 (2026-12-23)
 
 - The standard package works with any Nomarr: the manifest allows any host
