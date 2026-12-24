@@ -1225,7 +1225,10 @@ func seasonsFake(t *testing.T, seasons []season, songs []songDescriptor) (*[]gen
 // out of its window is not asked for.
 func TestSeasonalMixWrittenInItsWindow(t *testing.T) {
 	enrolledConfig(t)
-	gens, calls := seasonsFake(t, []season{{Season: "christmas", Label: "Christmas", InSeason: true, Songs: 40},
+	// Seasons in their window at once overlap (Valentine's and Mardi Gras);
+	// one with no confirmed songs is not asked for.
+	gens, calls := seasonsFake(t, []season{{Season: "valentines", Label: "Valentine's", InSeason: true, Songs: 0},
+		{Season: "christmas", Label: "Christmas", InSeason: true, Songs: 40},
 		{Season: "halloween", Label: "Halloween", InSeason: false, Songs: 12}}, []songDescriptor{{Title: "Carol", Artist: "A"}})
 	q := fakeQueue(t)
 	plays := []trackPlay{{Track: playedTrack{Title: "T", Artist: "A"}, Playcount: 3, LastPlayed: 9}}

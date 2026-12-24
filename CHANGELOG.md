@@ -3,6 +3,11 @@
 All notable changes to the plugin. Versions follow [Semantic Versioning](https://semver.org/);
 before 1.0.0 a minor version may change behaviour.
 
+## 0.16.1 (2026-12-24)
+
+- A season with no confirmed songs is not asked for (Nomarr now lists eight
+  holidays, several of which can be in season at once).
+
 ## 0.16.0 (2026-12-24)
 
 - Seasonal mixes (Nomarr #241): each user gets a season's mix ("Your
