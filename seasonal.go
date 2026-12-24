@@ -11,10 +11,11 @@ import (
 	"github.com/navidrome/navidrome/plugins/pdk/go/pdk"
 )
 
-// Seasonal mixes (Nomarr issue #241): songs a person marked in Nomarr as
-// belonging to a season (Christmas, Halloween) stay out of the everyday mixes,
-// and each user gets that season's mix ("Your Christmas Mix") only inside the
-// season's window. Nomarr holds the windows (Settings › Season dates) and
+// Seasonal mixes (Nomarr issue #241): each user gets a season's mix ("Your
+// Christmas Mix") only inside the season's window, from the songs a person
+// marked in Nomarr for it. Nomarr lists the seasons (Christmas, Halloween,
+// Valentine's and others; several can be in season at once) and which are
+// "kept out": their songs stay out of the everyday mixes. Nomarr holds the windows (Settings › Season dates) and
 // reports them on GET /api/v1/navidrome/seasons; the plugin asks once per run,
 // writes the mixes of the seasons in their window and deletes the rest.
 //
@@ -82,8 +83,10 @@ func seasonsJob(cfg pluginConfig, j job) (string, error) {
 			drop = append(drop, s.Season)
 			continue
 		}
-		if len(j.Plays) == 0 {
-			continue // no taste to rank the season's songs by; a mix already written stays
+		if len(j.Plays) == 0 || s.Songs == 0 {
+			// No taste to rank by, or no songs confirmed for the season yet:
+			// nothing to ask Nomarr for. A mix already written stays.
+			continue
 		}
 		if err := enqueue(job{Kind: "generate", User: j.User, Type: "seasonal", Season: s.Season, Plays: j.Plays}); err != nil {
 			return "", err

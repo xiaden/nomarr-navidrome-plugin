@@ -389,16 +389,18 @@ playlists are how mood mixes reach the player.
 
 ### Seasonal mixes
 
-Songs a person marks in Nomarr as seasonal (**Curate › Seasonal**: Christmas,
-Halloween) are kept out of the everyday mixes, and each user gets the
-season's mix ("Your Christmas Mix · lily") during its window. Nomarr holds the
-windows (**Settings › Season dates**; by default Christmas Nov 1 to Jan 2 and
-Halloween Oct 1 to Oct 31).
+Songs a person marks in Nomarr for a season (**Curate › Seasonal**:
+Christmas, Halloween, Valentine's and the other holidays Nomarr lists) make
+that season's mix ("Your Christmas Mix · lily") during its window. Nomarr
+holds the windows (**Settings › Season dates**) and which seasons are kept
+out: their songs stay out of the everyday mixes (by default Christmas and
+Halloween; a love song stays in Discover Weekly all year).
 
 After the generate jobs, a **seasons** job asks Nomarr for the seasons
 (`GET /api/v1/navidrome/seasons`, 15 s timeout). For each season it wants, it
-queues a generate job with `playlist_type` `seasonal` and the `season`;
-Nomarr ranks that season's songs by the user's taste. For each season it does
+queues a generate job with `playlist_type` `seasonal` and the `season`
+(skipping a season with no confirmed songs); Nomarr ranks that season's
+songs by the user's taste. Several seasons can be in their window at once. For each season it does
 not want, it deletes the user's mix of that season, if the plugin wrote one
 (it records the name in its KV store, and deletes only a playlist with the
 plugin's comment). Genre cleanup never deletes a recorded seasonal mix, though
@@ -408,9 +410,9 @@ Each user's `seasonal` setting decides:
 
 | `seasonal` | Seasonal mixes | Seasonal songs in everyday mixes |
 | --- | --- | --- |
-| `in_season` (default) | only in the season's window | never |
+| `in_season` (default) | only in the season's window | never, for kept-out seasons |
 | `always` | all year | allowed (`seasonal_songs: "include"` on generate and mood-mix) |
-| `off` | never (existing ones are deleted) | never |
+| `off` | never (existing ones are deleted) | never, for kept-out seasons |
 
 ## Troubleshooting
 

@@ -1,7 +1,7 @@
 {
   "name": "nomarr",
   "author": "xiaden",
-  "version": "0.16.0",
+  "version": "0.16.1",
   "description": "Nomarr audio-similarity Instant Mix, scheduled personal playlists and mood mixes",
   "website": "https://github.com/xiaden/nomarr-navidrome-plugin",
   "permissions": {
@@ -143,7 +143,7 @@
               "seasonal": {
                 "type": "string",
                 "title": "Seasonal Mixes",
-                "description": "Songs marked in Nomarr as seasonal (Christmas, Halloween). in_season: a seasonal mix only in the season's window (dates set in Nomarr), seasonal songs never in other playlists. always: seasonal mixes all year, seasonal songs allowed everywhere. off: no seasonal mixes, seasonal songs never in other playlists.",
+                "description": "Holiday mixes from songs marked in Nomarr (Christmas, Halloween, Valentine's and the other seasons Nomarr lists). in_season: a holiday's mix only in its window (dates set in Nomarr), and the songs of holidays Nomarr keeps out (by default Christmas and Halloween) never in other playlists. always: holiday mixes all year, all their songs allowed everywhere. off: no holiday mixes, kept-out songs never in other playlists.",
                 "enum": [
                   "in_season",
                   "always",
