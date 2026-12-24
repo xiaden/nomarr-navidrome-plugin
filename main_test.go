@@ -547,7 +547,7 @@ func TestGenerateForUserFlow(t *testing.T) {
 	if err := enqueue(job{Kind: "plays", User: userConfig{Username: "ann", Moods: []string{}, EnabledTypes: []string{"genre"}}}); err != nil {
 		t.Fatal(err)
 	}
-	if kinds := strings.Join(drain(t, q), ","); kinds != "plays,describe,generate,write,cleanup,commit" {
+	if kinds := strings.Join(drain(t, q), ","); kinds != "plays,describe,generate,seasons,write,cleanup,commit" {
 		t.Fatalf("jobs: %s", kinds)
 	}
 	if gen.PlaylistType != "genre" {
@@ -676,6 +676,9 @@ func TestMoodMixesSeedFromHistory(t *testing.T) {
 		if strings.HasSuffix(r.URL, "/playlist/generate") {
 			return jsonResp(200, generateResponse{Status: "ok"}), nil
 		}
+		if r.Method == "GET" { // the seasons job
+			return jsonResp(200, seasonsResponse{}), nil
+		}
 		var req moodRequest
 		_ = json.Unmarshal(r.Body, &req)
 		reqs = append(reqs, req)
@@ -707,7 +710,7 @@ func TestMoodMixesSeedFromHistory(t *testing.T) {
 	if err := enqueue(job{Kind: "describe", User: user}); err != nil {
 		t.Fatal(err)
 	}
-	if kinds := strings.Join(drain(t, q), ","); kinds != "describe,generate,mood,mood,write,commit" {
+	if kinds := strings.Join(drain(t, q), ","); kinds != "describe,generate,mood,mood,seasons,write,commit" {
 		t.Fatalf("jobs: %s", kinds)
 	}
 	if strings.Join(names, ",") != "Happy Mix · ann" {
@@ -977,7 +980,7 @@ func TestOnePlayIsEnoughForPlaylists(t *testing.T) {
 	if err := enqueue(job{Kind: "plays", User: userConfig{Username: "ann", Moods: []string{"happy"}}, Start: true}); err != nil {
 		t.Fatal(err)
 	}
-	if kinds := strings.Join(drain(t, q), ","); kinds != "plays,describe,generate,generate,generate,generate,generate,mood" {
+	if kinds := strings.Join(drain(t, q), ","); kinds != "plays,describe,generate,generate,generate,generate,generate,mood,seasons" {
 		t.Fatalf("jobs: %s", kinds)
 	}
 }
@@ -1141,13 +1144,17 @@ func TestHeavyHistoryStaysOutOfTheTaskPayload(t *testing.T) {
 		payload = (*q)[len(*q)-1]
 		*q = (*q)[:len(*q)-1]
 	}
+	// Every job stays small; the seasons job carries the top 200 plays, as
+	// a generate job does, which Nomarr caps.
 	for _, p := range *q {
-		if len(p) > 4096 {
-			t.Fatalf("queued payload %d bytes", len(p))
+		var j job
+		_ = json.Unmarshal(p, &j)
+		if limit := map[bool]int{true: 64 << 10, false: 4096}[j.Kind == "seasons"]; len(p) > limit {
+			t.Fatalf("queued %s payload %d bytes", j.Kind, len(p))
 		}
 	}
 	h, ok, err := loadHistory("ann")
-	if err != nil || !ok || len(h) != maxMoodHistory || len(*q) != len(allMoods) {
+	if err != nil || !ok || len(h) != maxMoodHistory || len(*q) != len(allMoods)+1 {
 		t.Fatalf("history %d ok=%t err=%v jobs=%d", len(h), ok, err, len(*q))
 	}
 }
@@ -1166,5 +1173,195 @@ func TestCredentialsStayWithTheirNomarr(t *testing.T) {
 func TestTruncateKeepsCharactersWhole(t *testing.T) {
 	if got := truncate([]byte("ab·cd"), 3); got != "ab…" {
 		t.Fatalf("%q", got)
+	}
+}
+
+// seasonsFake answers GET /seasons with the given seasons and records the
+// generate requests; subsonic calls go to calls.
+func seasonsFake(t *testing.T, seasons []season, songs []songDescriptor) (*[]generateRequest, *[]*url.URL) {
+	t.Helper()
+	var gens []generateRequest
+	withSend(t, func(r host.HTTPRequest) (*host.HTTPResponse, error) {
+		if r.Method == "GET" && strings.HasSuffix(r.URL, "/api/v1/navidrome/seasons") {
+			return jsonResp(200, seasonsResponse{Seasons: seasons}), nil
+		}
+		var g generateRequest
+		_ = json.Unmarshal(r.Body, &g)
+		gens = append(gens, g)
+		if g.PlaylistType != "seasonal" {
+			return jsonResp(200, generateResponse{Status: "no_data"}), nil
+		}
+		label := map[string]string{"christmas": "Christmas", "halloween": "Halloween"}[g.Season]
+		return jsonResp(200, generateResponse{Status: "ok", Playlists: []generatedPlaylist{
+			{PlaylistType: "seasonal_" + g.Season, PlaylistName: "Your " + label + " Mix", Songs: songs}}}), nil
+	})
+	withMatch(t, func(refs []types.SongRef, o host.MatchOptions) ([]*types.Track, error) {
+		out := make([]*types.Track, len(refs))
+		for i, r := range refs {
+			out[i] = &types.Track{ID: "id-" + r.Name}
+		}
+		return out, nil
+	})
+	var calls []*url.URL
+	old := subsonicFunc
+	t.Cleanup(func() { subsonicFunc = old })
+	subsonicFunc = func(uri string) (string, error) {
+		u, _ := url.Parse(uri)
+		calls = append(calls, u)
+		switch u.Path {
+		case "getPlaylists":
+			return `{"subsonic-response":{"status":"ok","playlists":{"playlist":[]}}}`, nil
+		case "createPlaylist":
+			return `{"subsonic-response":{"status":"ok","playlist":{"id":"new"}}}`, nil
+		}
+		return `{"subsonic-response":{"status":"ok"}}`, nil
+	}
+	return &gens, &calls
+}
+
+// REQ #241 in_season: inside a season's window (Nomarr's dates) the user gets
+// that season's mix, built by Nomarr from the season's songs and the user's
+// plays, written like any playlist and recorded for later removal; a season
+// out of its window is not asked for.
+func TestSeasonalMixWrittenInItsWindow(t *testing.T) {
+	enrolledConfig(t)
+	gens, calls := seasonsFake(t, []season{{Season: "christmas", Label: "Christmas", InSeason: true, Songs: 40},
+		{Season: "halloween", Label: "Halloween", InSeason: false, Songs: 12}}, []songDescriptor{{Title: "Carol", Artist: "A"}})
+	q := fakeQueue(t)
+	plays := []trackPlay{{Track: playedTrack{Title: "T", Artist: "A"}, Playcount: 3, LastPlayed: 9}}
+	if err := enqueue(job{Kind: "seasons", User: userConfig{Username: "ann"}, Plays: plays}); err != nil {
+		t.Fatal(err)
+	}
+	if kinds := strings.Join(drain(t, q), ","); kinds != "seasons,generate,write,commit" {
+		t.Fatalf("jobs: %s", kinds)
+	}
+	if len(*gens) != 1 || (*gens)[0].PlaylistType != "seasonal" || (*gens)[0].Season != "christmas" ||
+		len((*gens)[0].Plays) != 1 || (*gens)[0].SeasonalSongs != "" {
+		t.Fatalf("%+v", *gens)
+	}
+	var created string
+	for _, c := range *calls {
+		if c.Path == "createPlaylist" {
+			created = c.Query().Get("name")
+		}
+	}
+	if created != "Your Christmas Mix · ann" {
+		t.Fatalf("created %q", created)
+	}
+	if rec, _ := seasonalMixes("ann"); rec["christmas"] != "Your Christmas Mix" {
+		t.Fatalf("record %v", rec)
+	}
+}
+
+// REQ #241 window closes: when a season ends (or the user's setting is off)
+// the plugin deletes that season's mix it wrote, and only a playlist with the
+// plugin's comment; a delete that fails stays recorded and is retried.
+func TestSeasonalMixDeletedOutOfSeason(t *testing.T) {
+	enrolledConfig(t)
+	if err := recordSeasonalMix("ann", "christmas", "Your Christmas Mix"); err != nil {
+		t.Fatal(err)
+	}
+	withSend(t, func(r host.HTTPRequest) (*host.HTTPResponse, error) {
+		return jsonResp(200, seasonsResponse{Seasons: []season{{Season: "christmas", Label: "Christmas", InSeason: false}}}), nil
+	})
+	old := subsonicFunc
+	t.Cleanup(func() { subsonicFunc = old })
+	fail := true
+	var deleted []string
+	subsonicFunc = func(uri string) (string, error) {
+		u, _ := url.Parse(uri)
+		switch u.Path {
+		case "getPlaylists":
+			return `{"subsonic-response":{"status":"ok","playlists":{"playlist":[
+				{"id":"1","name":"Your Christmas Mix · ann","owner":"ann","comment":"` + playlistComment + `"}]}}}`, nil
+		case "deletePlaylist":
+			if fail {
+				return `{"subsonic-response":{"status":"failed","error":{"code":0,"message":"busy"}}}`, nil
+			}
+			deleted = append(deleted, u.Query().Get("id"))
+		}
+		return `{"subsonic-response":{"status":"ok"}}`, nil
+	}
+	payload, _ := json.Marshal(job{Kind: "seasons", User: userConfig{Username: "ann"}})
+	if _, err := runJob(payload); err == nil {
+		t.Fatal("want an error so the queue retries")
+	}
+	if rec, _ := seasonalMixes("ann"); rec["christmas"] == "" {
+		t.Fatal("a failed delete must stay recorded")
+	}
+	fail = false
+	if _, err := runJob(payload); err != nil || strings.Join(deleted, ",") != "1" {
+		t.Fatalf("%v deleted %v", err, deleted)
+	}
+	if rec, _ := seasonalMixes("ann"); len(rec) != 0 {
+		t.Fatalf("record %v", rec)
+	}
+}
+
+// REQ #241 per-user setting: always = seasonal mixes all year and seasonal
+// songs allowed in everyday mixes (seasonal_songs "include"); off = no
+// seasonal mixes; in_season (default, also for an unknown value) = mixes only
+// in the window, seasonal songs left out (Nomarr's default, so not sent).
+func TestSeasonalSettingPerUser(t *testing.T) {
+	enrolledConfig(t)
+	cases := []struct {
+		setting, songs string
+		generates      int
+	}{{"always", "include", 1}, {"off", "", 0}, {"", "", 0}, {"in_season", "", 0}, {"bogus", "", 0}}
+	for _, c := range cases {
+		u := userConfig{Username: "ann", Seasonal: c.setting}
+		if got := seasonalSongs(u); got != c.songs {
+			t.Errorf("%q: seasonal_songs %q", c.setting, got)
+		}
+		seasonsFake(t, []season{{Season: "christmas", Label: "Christmas", InSeason: false, Songs: 4}}, nil)
+		q := fakeQueue(t)
+		payload, _ := json.Marshal(job{Kind: "seasons", User: u, Plays: []trackPlay{{Track: playedTrack{Title: "T", Artist: "A"}, Playcount: 1}}})
+		if _, err := runJob(payload); err != nil {
+			t.Fatal(err)
+		}
+		if len(*q) != c.generates {
+			t.Errorf("%q out of season: %d generate jobs", c.setting, len(*q))
+		}
+	}
+	// The everyday request carries the setting.
+	var gen generateRequest
+	var mood moodRequest
+	withSend(t, func(r host.HTTPRequest) (*host.HTTPResponse, error) {
+		if strings.HasSuffix(r.URL, "/mood-mix") {
+			_ = json.Unmarshal(r.Body, &mood)
+			return jsonResp(404, map[string]string{"detail": "none"}), nil
+		}
+		_ = json.Unmarshal(r.Body, &gen)
+		return jsonResp(200, generateResponse{Status: "no_data"}), nil
+	})
+	cfg, _ := loadConfig()
+	always := userConfig{Username: "ann", Seasonal: "always"}
+	if _, err := generateJob(cfg, job{User: always, Type: "familiar"}); err != nil || gen.SeasonalSongs != "include" {
+		t.Fatalf("%v %+v", err, gen)
+	}
+	if _, _, err := moodMix(cfg, always, "happy", nil); err != nil || mood.SeasonalSongs != "include" {
+		t.Fatalf("%v %+v", err, mood)
+	}
+}
+
+// REQ #241 with genre cleanup: "Your Christmas Mix" looks like a genre mix,
+// but a recorded seasonal mix is never deleted by genre cleanup.
+func TestGenreCleanupSparesSeasonalMixes(t *testing.T) {
+	kv := fakeKV{}
+	withKV(t, kv)
+	if err := recordSeasonalMix("ann", "christmas", "Your Christmas Mix"); err != nil {
+		t.Fatal(err)
+	}
+	old := subsonicFunc
+	t.Cleanup(func() { subsonicFunc = old })
+	subsonicFunc = func(uri string) (string, error) {
+		if strings.HasPrefix(uri, "deletePlaylist") {
+			t.Fatalf("deleted %s", uri)
+		}
+		return `{"subsonic-response":{"status":"ok","playlists":{"playlist":[
+			{"id":"1","name":"Your Christmas Mix · ann","owner":"ann","comment":"` + playlistComment + `"}]}}}`, nil
+	}
+	if err := cleanupGenreMixes("ann", true, []string{"Your Rock Mix"}, map[string]bool{"Your Rock Mix": true}); err != nil {
+		t.Fatal(err)
 	}
 }

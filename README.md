@@ -233,7 +233,7 @@ reason on the plugin's page.
 | `http` | Calls to Nomarr only, at the hosts fixed in the package. |
 | `scrobbleRetriever` | Reading each configured user's play history (scrobbles). |
 | `matcher` + `library` | Turning Nomarr's title/artist/album/duration descriptors into songs in your library, and describing played songs to Nomarr. |
-| `subsonicapi` + `users` | As each configured user: `getPlaylists` (find playlists the user owns), `createPlaylist` (create one, or replace its songs), `updatePlaylist` (only to set the owner in the name and the plugin's comment) and `deletePlaylist` (only genre mixes the plugin wrote and Nomarr no longer returns). No other Subsonic call. |
+| `subsonicapi` + `users` | As each configured user: `getPlaylists` (find playlists the user owns), `createPlaylist` (create one, or replace its songs), `updatePlaylist` (only to set the owner in the name and the plugin's comment) and `deletePlaylist` (only genre mixes the plugin wrote and Nomarr no longer returns, and its seasonal mixes out of season). No other Subsonic call. |
 | `scheduler`, `taskqueue` | The nightly run, and one small job at a time after it. |
 | `kvstore` | The plugin's Nomarr credential, its record of the genre mixes it wrote, and each user's play count, played tracks and mood history while the nightly run uses them (up to 32 MB). |
 
@@ -248,10 +248,11 @@ are never followed.
 
 | Endpoint | Called | Timeout, attempts |
 | --- | --- | --- |
-| `/api/v1/navidrome/enroll` | Once, to trade the enrolment code for a credential (sent without one). | 30 s, 2 |
+| `/api/v1/navidrome/enroll` | Once, to trade the enrolment code for a credential (sent without one). | 10 s, 2 |
 | `/api/v1/navidrome/similar-track` | Each Instant Mix: the seed song's descriptor. | 30 s, 1 |
 | `/api/v1/navidrome/playlist/generate` | Each night, once per user and playlist type: the user's 200 most played songs of the year (`plays`, title/artist/album/album artist/duration/track/disc, play count, last play). | 25 s, 1 (the job queue retries twice, a minute apart) |
 | `/api/v1/navidrome/mood-mix` | Each night, once per user and mood: the user's recent play history (`history`). | 20 s, 1 (same job retries) |
+| `GET /api/v1/navidrome/seasons` | Each night, once per user: the seasons, their windows and whether each is in season. | 15 s, 1 (same job retries) |
 
 Not used by the plugin:
 
@@ -346,6 +347,7 @@ scrobbles in the window is skipped.
 | `min_songs` | Nomarr's config (10) | Nomarr skips playlists with fewer tracks; the plugin also skips one with fewer found in this library (only when set; not mood mixes). |
 | `max_genre_playlists` | Nomarr's config (5) | 1-25. |
 | `moods` | all six | Mood mixes to write: any of `happy`, `sad`, `aggressive`, `relaxed`, `party`, `danceable`. `[]` turns them off. |
+| `seasonal` | `in_season` | Seasonal mixes and songs: `in_season`, `always` or `off` (see [Seasonal mixes](#seasonal-mixes)). |
 
 Playlist names come from Nomarr (e.g. "Discover Weekly", "Your Rock Mix").
 
@@ -384,6 +386,31 @@ playlists are how mood mixes reach the player.
    404 and the existing playlist is left as it was.
 3. The songs are matched and written like the other playlists. `max_songs`
    sets the length (default 50, at most 100).
+
+### Seasonal mixes
+
+Songs a person marks in Nomarr as seasonal (**Curate › Seasonal**: Christmas,
+Halloween) are kept out of the everyday mixes, and each user gets the
+season's mix ("Your Christmas Mix · lily") during its window. Nomarr holds the
+windows (**Settings › Season dates**; by default Christmas Nov 1 to Jan 2 and
+Halloween Oct 1 to Oct 31).
+
+After the generate jobs, a **seasons** job asks Nomarr for the seasons
+(`GET /api/v1/navidrome/seasons`, 15 s timeout). For each season it wants, it
+queues a generate job with `playlist_type` `seasonal` and the `season`;
+Nomarr ranks that season's songs by the user's taste. For each season it does
+not want, it deletes the user's mix of that season, if the plugin wrote one
+(it records the name in its KV store, and deletes only a playlist with the
+plugin's comment). Genre cleanup never deletes a recorded seasonal mix, though
+"Your Christmas Mix" looks like a genre mix.
+
+Each user's `seasonal` setting decides:
+
+| `seasonal` | Seasonal mixes | Seasonal songs in everyday mixes |
+| --- | --- | --- |
+| `in_season` (default) | only in the season's window | never |
+| `always` | all year | allowed (`seasonal_songs: "include"` on generate and mood-mix) |
+| `off` | never (existing ones are deleted) | never |
 
 ## Troubleshooting
 

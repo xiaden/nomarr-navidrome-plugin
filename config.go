@@ -37,7 +37,8 @@ type userConfig struct {
 	MaxSongs          *int     `json:"max_songs,omitempty"`
 	MinSongs          *int     `json:"min_songs,omitempty"`
 	MaxGenrePlaylists *int     `json:"max_genre_playlists,omitempty"`
-	Moods             []string `json:"moods"` // nil = all moods, empty = none
+	Moods             []string `json:"moods"`              // nil = all moods, empty = none
+	Seasonal          string   `json:"seasonal,omitempty"` // in_season (default), always or off (seasonal.go)
 }
 
 // configSource reads one config value. pdk.GetConfig in production; a map in tests.
