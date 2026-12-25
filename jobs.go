@@ -25,6 +25,8 @@ import (
 //	         genre call a cleanup
 //	cleanup  delete genre mixes Nomarr no longer returns (genrecleanup.go)
 //	mood     ask Nomarr for one mood mix seeded from the play history
+//	retired  once per user: delete mixes of moods Nomarr dropped
+//	         ("Danceable Mix")
 //	write    match one playlist's songs against the library as the user
 //	commit   write the matched playlist
 //
@@ -134,6 +136,12 @@ func runJob(payload []byte) (string, error) {
 		}
 		if err := cleanupGenreMixes(u, genreEnabled(j.User), j.Genre, keep); err != nil {
 			logf(pdk.LogWarn, "user %s: genre cleanup: %v", u, err)
+			return "", err
+		}
+		return "cleaned", nil
+	case "retired":
+		if err := retiredMoodsJob(u); err != nil {
+			logf(pdk.LogWarn, "user %s: retired mood mixes: %v", u, err)
 			return "", err
 		}
 		return "cleaned", nil
@@ -345,6 +353,11 @@ func describeJob(j job) (string, error) {
 	}
 	for _, mood := range moods {
 		if err := enqueue(job{Kind: "mood", User: j.User, Mood: mood}); err != nil {
+			return "", err
+		}
+	}
+	if !retiredMoodsDone(j.User.Username) {
+		if err := enqueue(job{Kind: "retired", User: j.User}); err != nil {
 			return "", err
 		}
 	}

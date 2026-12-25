@@ -1,7 +1,11 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
+	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -13,7 +17,13 @@ import (
 // POST /api/v1/navidrome/mood-mix returns songs carrying the mood, ranked by
 // how close their kind of that mood is to the seed's.
 
-var allMoods = []string{"happy", "sad", "aggressive", "relaxed", "party", "danceable"}
+var allMoods = []string{"happy", "sad", "aggressive", "relaxed", "party"}
+
+// retiredMoods are moods Nomarr no longer offers (danceable went in Nomarr
+// 1.0). A saved config naming one is not an error: the mood is dropped
+// without a warning, and the plugin deletes the mix it wrote for it once
+// (retiredMoodsJob).
+var retiredMoods = []string{"danceable"}
 
 const (
 	moodTimeout      = 20 * time.Second
@@ -92,11 +102,10 @@ func userMoods(u userConfig) []string {
 	out := make([]string, 0, len(u.Moods))
 	for _, m := range u.Moods {
 		m = strings.ToLower(strings.TrimSpace(m))
-		known := false
-		for _, a := range allMoods {
-			known = known || a == m
+		if slices.Contains(retiredMoods, m) {
+			continue
 		}
-		if !known {
+		if !slices.Contains(allMoods, m) {
 			logf(pdk.LogWarn, "user %s: unknown mood %q ignored", u.Username, m)
 			continue
 		}
@@ -131,4 +140,55 @@ func moodMix(cfg pluginConfig, user userConfig, mood string, history []historyEn
 			resp.Seed.Title, resp.Seed.Artist, *resp.WindowDays)
 	}
 	return resp.Songs, true, nil
+}
+
+const retiredMoodsKeyPrefix = "retired-moods/"
+
+// retiredMoodsDone reports whether the user's retired mood mixes were
+// already deleted (recorded under retired-moods/<user>).
+func retiredMoodsDone(username string) bool {
+	raw, ok, err := kvGet(retiredMoodsKeyPrefix + username)
+	if err != nil || !ok {
+		return false
+	}
+	var done []string
+	_ = json.Unmarshal(raw, &done)
+	for _, m := range retiredMoods {
+		if !slices.Contains(done, m) {
+			return false
+		}
+	}
+	return true
+}
+
+// retiredMoodsJob deletes the mixes the plugin wrote for retired moods
+// ("Danceable Mix"), then records that it ran. Only the plugin's own
+// playlists go: marked ones, or unmarked ones from before marking. A failed
+// delete leaves nothing recorded, so the queue (and later runs) retry it.
+func retiredMoodsJob(username string) error {
+	owned, err := ownedPlaylistList(username)
+	if err != nil {
+		return fmt.Errorf("listing playlists for retired moods: %w", err)
+	}
+	var failed []error
+	for _, p := range owned {
+		ours := p.Marked || (!p.Created.Before(pluginPlaylistsSince) && p.Created.Before(playlistMarkedSince))
+		retired := false
+		for _, m := range retiredMoods {
+			retired = retired || p.Name == moodPlaylistName(m)
+		}
+		if !ours || !retired {
+			continue
+		}
+		if _, err := subsonicAs("deletePlaylist", url.Values{"id": {p.ID}}, username); err != nil {
+			failed = append(failed, fmt.Errorf("deleting retired mood mix %q: %w", p.Name, err))
+			continue
+		}
+		logf(pdk.LogInfo, "user %s: deleted %q, a mood Nomarr no longer offers", username, p.Name)
+	}
+	if len(failed) > 0 {
+		return errors.Join(failed...)
+	}
+	out, _ := json.Marshal(retiredMoods)
+	return kvSet(retiredMoodsKeyPrefix+username, out)
 }
