@@ -7,6 +7,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"os"
 	"fmt"
 	"net/url"
 	"slices"
@@ -1433,5 +1434,19 @@ func TestRetiredMoodMixDeletedOnce(t *testing.T) {
 	}
 	if strings.Join(deleted, ",") != "1,2" {
 		t.Fatalf("deleted %v, want the marked one and the pre-marking one", deleted)
+	}
+}
+
+// REQ release: the GitHub release job refuses a tag whose version differs
+// from manifest.json or main.go's pluginVersion (0.17.0 shipped a stale
+// pluginVersion), so the two are kept equal here.
+func TestVersionsAgree(t *testing.T) {
+	raw, err := os.ReadFile("manifest.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m struct{ Version string }
+	if err := json.Unmarshal(raw, &m); err != nil || m.Version != pluginVersion {
+		t.Fatalf("manifest.json version %q, pluginVersion %q (%v)", m.Version, pluginVersion, err)
 	}
 }
