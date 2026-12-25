@@ -1,7 +1,7 @@
 {
   "name": "nomarr",
   "author": "xiaden",
-  "version": "0.16.1",
+  "version": "0.17.0",
   "description": "Nomarr audio-similarity Instant Mix, scheduled personal playlists and mood mixes",
   "website": "https://github.com/xiaden/nomarr-navidrome-plugin",
   "permissions": {
@@ -126,7 +126,7 @@
               "moods": {
                 "type": "array",
                 "title": "Mood Mixes",
-                "description": "One playlist per mood (\"Happy Mix\", ...), refreshed on each run from this user's most played tracks. Leave unset for all six; an empty list turns mood mixes off.",
+                "description": "One playlist per mood (\"Happy Mix\", ...), refreshed on each run from this user's most played tracks. Leave unset for all five; an empty list turns mood mixes off.",
                 "items": {
                   "type": "string",
                   "enum": [
@@ -134,8 +134,7 @@
                     "sad",
                     "aggressive",
                     "relaxed",
-                    "party",
-                    "danceable"
+                    "party"
                   ]
                 },
                 "uniqueItems": true

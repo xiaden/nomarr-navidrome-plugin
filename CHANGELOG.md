@@ -3,6 +3,13 @@
 All notable changes to the plugin. Versions follow [Semantic Versioning](https://semver.org/);
 before 1.0.0 a minor version may change behaviour.
 
+## 0.17.0 (2026-12-25)
+
+- Danceable Mix is gone: Nomarr 1.0 dropped the danceable mood (its
+  mood-mix API now refuses it). The plugin never asks for it; a saved
+  `moods` list that still names `danceable` just skips it, and each user's
+  "Danceable Mix" written by the plugin is deleted once.
+
 ## 0.16.1 (2026-12-24)
 
 - A season with no confirmed songs is not asked for (Nomarr now lists eight

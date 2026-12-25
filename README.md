@@ -13,7 +13,7 @@ your library's audio. It needs a running Nomarr.
 - **Personal playlists, every night**, for each user you choose: Your Mix,
   Discover Weekly, Hidden Gems, Your Favorites and one mix per genre you play
   ("Your Rock Mix", "Your Metal Mix", …), built from that user's own plays.
-- **Mood mixes**: Happy, Sad, Aggressive, Relaxed, Party and Danceable Mix,
+- **Mood mixes**: Happy, Sad, Aggressive, Relaxed and Party Mix,
   seeded from what the user played recently, so "Happy" is their kind of happy.
 - **Instant Mix by sound**: Navidrome's Instant Mix gets songs that sound like
   the one you started from, not just songs by similar artists.
@@ -348,7 +348,7 @@ scrobbles in the window is skipped.
 | `max_songs` | Nomarr's config (50) | Most tracks per playlist. |
 | `min_songs` | Nomarr's config (10) | Nomarr skips playlists with fewer tracks; the plugin also skips one with fewer found in this library (only when set; not mood mixes). |
 | `max_genre_playlists` | Nomarr's config (5) | 1-25. |
-| `moods` | all six | Mood mixes to write: any of `happy`, `sad`, `aggressive`, `relaxed`, `party`, `danceable`. `[]` turns them off. |
+| `moods` | all five | Mood mixes to write: any of `happy`, `sad`, `aggressive`, `relaxed`, `party`. `[]` turns them off. `danceable` (dropped in Nomarr 1.0) is ignored. |
 | `seasonal` | `in_season` | Seasonal mixes and songs: `in_season`, `always` or `off` (see [Seasonal mixes](#seasonal-mixes)). |
 
 Playlist names come from Nomarr (e.g. "Discover Weekly", "Your Rock Mix").
@@ -366,10 +366,11 @@ are.
 
 ### Mood mixes
 
-After a user's playlists, each mood in `moods` (all six when unset) becomes
+After a user's playlists, each mood in `moods` (all five when unset) becomes
 the user's playlist "Happy Mix", "Sad Mix", "Aggressive Mix", "Relaxed Mix",
-"Party Mix" or "Danceable Mix" (with the owner added, as above). Navidrome gives plugins no UI of their own, so
-playlists are how mood mixes reach the player.
+or "Party Mix" (with the owner added, as above). Navidrome gives plugins no UI of their own, so
+playlists are how mood mixes reach the player. Nomarr 1.0 dropped the danceable
+mood, so the plugin deletes the "Danceable Mix" it wrote, once per user.
 
 1. The **plays** job also collects the user's play history for mood seeding:
    the time of every play in the last 28 days, and the year's play count for

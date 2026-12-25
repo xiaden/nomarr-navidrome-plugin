@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -30,7 +31,20 @@ var baseConfig = map[string]string{
 // fakeKV stands in for Navidrome's plugin KV store.
 type fakeKV map[string][]byte
 
+// Retired mood mixes count as already deleted, so runs skip that job; tests
+// of it use withFreshKV.
 func withKV(t *testing.T, kv fakeKV) {
+	withFreshKV(t, kv)
+	get := kvGet
+	kvGet = func(k string) ([]byte, bool, error) {
+		if v, ok, err := get(k); ok || err != nil || !strings.HasPrefix(k, retiredMoodsKeyPrefix) {
+			return v, ok, err
+		}
+		return []byte(`["danceable"]`), true, nil
+	}
+}
+
+func withFreshKV(t *testing.T, kv fakeKV) {
 	oldGet, oldSet, oldDel := kvGet, kvSet, kvDelete
 	kvGet = func(k string) ([]byte, bool, error) { v, ok := kv[k]; return v, ok, nil }
 	kvSet = func(k string, v []byte) error { kv[k] = v; return nil }
@@ -668,7 +682,7 @@ func TestRefusedEnrolment(t *testing.T) {
 // becomes the user's "<Mood> Mix" playlist. The request carries the play
 // history (recent play times plus year counts), not a seed; Nomarr picks the
 // seed. A 404 (nothing played carries the mood) leaves the playlist alone.
-// Unset moods mean all six, an empty list none.
+// Unset moods mean all five, an empty list none.
 func TestMoodMixesSeedFromHistory(t *testing.T) {
 	enrolledConfig(t)
 	var reqs []moodRequest
@@ -721,7 +735,7 @@ func TestMoodMixesSeedFromHistory(t *testing.T) {
 		r.History[0].Playcount != 7 || len(r.History[0].PlayTimes) != 2 {
 		t.Fatalf("requests %+v", reqs)
 	}
-	if len(userMoods(userConfig{})) != 6 || len(userMoods(userConfig{Moods: []string{}})) != 0 {
+	if len(userMoods(userConfig{})) != 5 || len(userMoods(userConfig{Moods: []string{}})) != 0 {
 		t.Fatal("unset moods must mean all, empty none")
 	}
 }
@@ -1366,5 +1380,58 @@ func TestGenreCleanupSparesSeasonalMixes(t *testing.T) {
 	}
 	if err := cleanupGenreMixes("ann", true, []string{"Your Rock Mix"}, map[string]bool{"Your Rock Mix": true}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// REQ retired moods: Nomarr 1.0 dropped danceable and refuses it (422). A
+// saved moods list naming it skips it quietly; unset moods never include it.
+func TestDanceableIsNeverAskedFor(t *testing.T) {
+	if slices.Contains(userMoods(userConfig{Username: "ann"}), "danceable") {
+		t.Fatal("unset moods include danceable")
+	}
+	got := userMoods(userConfig{Username: "ann", Moods: []string{"Danceable", "happy"}})
+	if len(got) != 1 || got[0] != "happy" {
+		t.Fatalf("saved moods: %v", got)
+	}
+}
+
+// REQ retired moods: the plugin deletes the "Danceable Mix" it wrote (marked,
+// or unmarked from before marking) once per user, never the user's own, and
+// records it so later runs skip the job. A failed delete records nothing.
+func TestRetiredMoodMixDeletedOnce(t *testing.T) {
+	kv := fakeKV{}
+	withFreshKV(t, kv)
+	old := subsonicFunc
+	t.Cleanup(func() { subsonicFunc = old })
+	var deleted []string
+	failDelete := true
+	subsonicFunc = func(uri string) (string, error) {
+		u, _ := url.Parse(uri)
+		switch u.Path {
+		case "getPlaylists":
+			return `{"subsonic-response":{"status":"ok","playlists":{"playlist":[
+				{"id":"1","name":"Danceable Mix","owner":"ann","created":"2026-12-25T00:00:00Z","comment":"` + playlistComment + `"},
+				{"id":"2","name":"Danceable Mix · ann","owner":"ann","created":"2026-12-20T00:00:00Z"},
+				{"id":"3","name":"Danceable Mix","owner":"ann","created":"2026-12-25T00:00:00Z"},
+				{"id":"4","name":"Happy Mix","owner":"ann","created":"2026-12-25T00:00:00Z","comment":"` + playlistComment + `"}]}}}`, nil
+		case "deletePlaylist":
+			if failDelete {
+				return "", errors.New("down")
+			}
+			deleted = append(deleted, u.Query().Get("id"))
+			return `{"subsonic-response":{"status":"ok"}}`, nil
+		}
+		t.Fatalf("unexpected call %s", u.Path)
+		return "", nil
+	}
+	if err := retiredMoodsJob("ann"); err == nil || retiredMoodsDone("ann") {
+		t.Fatalf("failed delete: err %v, recorded %v", err, retiredMoodsDone("ann"))
+	}
+	failDelete = false
+	if err := retiredMoodsJob("ann"); err != nil || !retiredMoodsDone("ann") {
+		t.Fatalf("delete: %v", err)
+	}
+	if strings.Join(deleted, ",") != "1,2" {
+		t.Fatalf("deleted %v, want the marked one and the pre-marking one", deleted)
 	}
 }
