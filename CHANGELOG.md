@@ -3,6 +3,12 @@
 All notable changes to the plugin. Versions follow [Semantic Versioning](https://semver.org/);
 before 1.0.0 a minor version may change behaviour.
 
+## 0.17.1 (2026-12-25)
+
+- The plugin reports its own version again (0.17.0 still sent 0.16.1 in its
+  User-Agent, so its GitHub release was refused). A test keeps manifest.json
+  and the code in step.
+
 ## 0.17.0 (2026-12-25)
 
 - Danceable Mix is gone: Nomarr 1.0 dropped the danceable mood (its
