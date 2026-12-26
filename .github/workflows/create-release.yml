@@ -19,7 +19,7 @@ jobs:
     if: github.server_url == 'https://github.com'
     steps:
       - name: Check out code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Check the tag matches the version
         run: |
