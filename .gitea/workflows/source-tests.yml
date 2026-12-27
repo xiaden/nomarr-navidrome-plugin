@@ -1,6 +1,7 @@
 # The plugin's full checks for exactly one commit. Mana's GitHub publisher starts it for each
 # commit on main, and nothing goes to GitHub until it is green: the result of this run is the
 # answer. Same checks as .forge/testing/pre.yaml, in the same pinned image.
+# Docker Hub refuses pulls when asked too often; mirror.gcr.io serves the same image (same digest).
 name: source-tests
 run-name: "nomarr-navidrome-plugin ${{ inputs.sha }}"
 
@@ -24,7 +25,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     container:
-      image: golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e
+      image: mirror.gcr.io/library/golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e
     env:
       ASKED: ${{ inputs.sha }}
       SOURCE: ${{ gitea.server_url }}/${{ gitea.repository }}.git
