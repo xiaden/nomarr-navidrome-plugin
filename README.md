@@ -3,7 +3,7 @@
 Personal playlists, mood mixes and a better Instant Mix for
 [Navidrome](https://www.navidrome.org/), chosen by how songs actually sound.
 The plugin connects Navidrome to
-[Nomarr](https://tea.nyxcore.me/out-workshop-general/nomarr), which analyses
+[Nomarr](https://github.com/xiaden/nomarr), which analyses
 your library's audio. It needs a running Nomarr.
 
 ![Playlists the plugin wrote for one user](docs/images/playlists.png)
@@ -273,7 +273,7 @@ Not used by the plugin:
   clients there (see [Enrolment](#enrolment)); the plugin never calls them.
 
 The request and response models are in Nomarr's
-[`nomarr/interfaces/api/v1/navidrome_v1_if.py`](https://tea.nyxcore.me/out-workshop-general/nomarr/src/branch/develop/nomarr/interfaces/api/v1/navidrome_v1_if.py).
+[`nomarr/interfaces/api/v1/navidrome_v1_if.py`](https://github.com/xiaden/nomarr/blob/develop/nomarr/interfaces/api/v1/navidrome_v1_if.py).
 
 ## Instant Mix
 
@@ -454,7 +454,7 @@ variables (`sendFunc`, `matchFunc`, `scrobblesFunc`, `subsonicFunc`,
 (`make test`).
 
 The API contract lives in Nomarr:
-[`nomarr/interfaces/api/v1/navidrome_v1_if.py`](https://tea.nyxcore.me/out-workshop-general/nomarr/src/branch/develop/nomarr/interfaces/api/v1/navidrome_v1_if.py),
+[`nomarr/interfaces/api/v1/navidrome_v1_if.py`](https://github.com/xiaden/nomarr/blob/develop/nomarr/interfaces/api/v1/navidrome_v1_if.py),
 with its request and response models beside it. Change both repositories
 together, and bump `version` in `manifest.json` (and `pluginVersion` in
 `main.go`, sent as the User-Agent) with every plugin change.
