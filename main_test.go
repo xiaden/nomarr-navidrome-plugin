@@ -1439,14 +1439,16 @@ func TestRetiredMoodMixDeletedOnce(t *testing.T) {
 
 // REQ release: the GitHub release job refuses a tag whose version differs
 // from manifest.json or main.go's pluginVersion (0.17.0 shipped a stale
-// pluginVersion), so the two are kept equal here.
+// pluginVersion), so the two are kept equal here. GitHub's Build job adds a
+// "-<commit>" suffix to manifest.json before packaging; that is allowed.
 func TestVersionsAgree(t *testing.T) {
 	raw, err := os.ReadFile("manifest.json")
 	if err != nil {
 		t.Fatal(err)
 	}
 	var m struct{ Version string }
-	if err := json.Unmarshal(raw, &m); err != nil || m.Version != pluginVersion {
+	err = json.Unmarshal(raw, &m)
+	if err != nil || (m.Version != pluginVersion && !strings.HasPrefix(m.Version, pluginVersion+"-")) {
 		t.Fatalf("manifest.json version %q, pluginVersion %q (%v)", m.Version, pluginVersion, err)
 	}
 }
