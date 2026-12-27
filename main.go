@@ -12,7 +12,6 @@ package main
 import (
 	"strings"
 
-	"github.com/navidrome/navidrome/plugins/pdk/go/host"
 	"github.com/navidrome/navidrome/plugins/pdk/go/lifecycle"
 	"github.com/navidrome/navidrome/plugins/pdk/go/metadata"
 	"github.com/navidrome/navidrome/plugins/pdk/go/pdk"
@@ -20,7 +19,7 @@ import (
 	"github.com/navidrome/navidrome/plugins/pdk/go/taskworker"
 )
 
-var pluginVersion = "0.17.1" // set at build time with -ldflags "-X main.pluginVersion=..." when built by Mana
+var pluginVersion = "0.18.0" // set at build time with -ldflags "-X main.pluginVersion=..." when built by Mana
 
 type nomarrPlugin struct{}
 
@@ -41,21 +40,24 @@ func (p *nomarrPlugin) OnInit() error {
 	if err := createQueueFunc(playlistQueue, queueConfig); err != nil && !strings.Contains(err.Error(), "already exists") {
 		logf(pdk.LogError, "creating the playlist task queue: %v", err)
 	}
-	_ = host.SchedulerCancelSchedule(playlistScheduleID)
 	enabled, _ := configFunc("pp_enabled")
 	if enabled != "true" {
+		_ = cancelSchedule(playlistScheduleID)
 		logf(pdk.LogInfo, "personal playlists are off")
 		return nil
 	}
-	cron, _ := configFunc("pp_schedule_cron")
-	if cron == "" {
-		cron = defaultCron
-	}
-	if _, err := host.SchedulerScheduleRecurring(cron, "", playlistScheduleID); err != nil {
-		logf(pdk.LogError, "scheduling playlist generation with %q: %v", cron, err)
+	sched, err := loadSchedule()
+	if err != nil {
+		_ = cancelSchedule(playlistScheduleID)
+		logf(pdk.LogError, "%v; playlists are not scheduled", err)
 		return nil // Instant Mix still works without the schedule
 	}
-	logf(pdk.LogInfo, "playlist generation scheduled (%s)", cron)
+	cron, err := registerSchedule(sched)
+	if err != nil {
+		logf(pdk.LogError, "%v", err)
+		return nil
+	}
+	logf(pdk.LogInfo, "playlist generation scheduled %s (checked hourly, cron %s)", sched, cron)
 	return nil
 }
 
@@ -65,7 +67,7 @@ func (p *nomarrPlugin) OnCallback(req scheduler.SchedulerCallbackRequest) error 
 		logf(pdk.LogWarn, "unknown schedule %q", req.ScheduleID)
 		return nil
 	}
-	return enqueueUserJobs()
+	return onScheduleFire()
 }
 
 // OnTaskExecute runs one queued playlist job.

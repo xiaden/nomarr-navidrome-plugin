@@ -3,6 +3,18 @@
 All notable changes to the plugin. Versions follow [Semantic Versioning](https://semver.org/);
 before 1.0.0 a minor version may change behaviour.
 
+## 0.18.0 (2026-12-27)
+
+- The schedule is a time, a time zone, daily or weekly, and a day for
+  weekly (`pp_schedule_time`, `pp_time_zone`, `pp_frequency`, `pp_weekday`),
+  replacing `pp_schedule_cron`. Navidrome's cron runs on the server's clock,
+  UTC on most hosted servers, so `0 3 * * *` ran at 13:00 in Guam; the
+  plugin now works out the local time and day itself, daylight saving
+  included. Re-enter the time after upgrading: the old cron setting is
+  ignored.
+- On weekly, the other days still read the plays for the seasonal mixes
+  only, so a holiday mix appears and goes with its window.
+
 ## 0.17.1 (2026-12-25)
 
 - The plugin reports its own version again (0.17.0 still sent 0.16.1 in its

@@ -59,8 +59,10 @@ the same Docker network, elsewhere on the LAN, or behind a public hostname.
 4. **Fill in the plugin's settings.** Open the **nomarr** plugin:
    - **Nomarr API URL**: how Navidrome reaches Nomarr, e.g. `http://nomarr:8356`.
    - **Enrolment Code**: the `code` from step 3.
-   - Tick **Enable Personal Playlists**. The schedule `0 3 * * *` runs at
-     03:00 every night (server time).
+   - Tick **Enable Personal Playlists**. They are made at **Playlist Time**
+     (03:00) in **Time Zone** (a zone name such as `Pacific/Guam`; empty is
+     UTC, which is what most hosted servers run on), daily or weekly on a
+     chosen day.
    - Under **Playlist Users**, click **+** for each person who should get
      playlists, and enter their Navidrome username. Every playlist type and
      mood is on by default; untick what they don't want. Unticking every
@@ -158,7 +160,10 @@ then `navidrome plugin enable nomarr`. `navidrome plugin validate file.ndp` chec
 | `enrolment_code` | first start | One-time code from Nomarr. Spent once; see below. |
 | `backbone_id` | no | Embedding backbone for Instant Mix (default `effnet`). |
 | `pp_enabled` | no | Turn scheduled personal playlists on. |
-| `pp_schedule_cron` | no | When to generate them (default `0 3 * * *`). |
+| `pp_schedule_time` | no | When to make them, 24-hour `HH:MM` (default `03:00`). |
+| `pp_time_zone` | no | Zone name for the time and day, e.g. `Pacific/Guam`; daylight saving is followed. Empty is UTC. |
+| `pp_frequency` | no | `daily` (default) or `weekly`. On weekly the other days still check the seasonal mixes, so a holiday mix appears and goes with its window. |
+| `pp_weekday` | for weekly | The day, counted in `pp_time_zone` (`monday` … `sunday`). |
 | `users` | for playlists | Users to generate playlists for (see below). |
 
 The settings hold no secret: Navidrome returns plugin settings verbatim to
@@ -215,7 +220,7 @@ and it calls back through Navidrome's host services.
 | Hook | When | What the plugin does |
 | --- | --- | --- |
 | `lifecycle.OnInit` | the plugin loads, or its settings are saved | Reads the settings, creates its task queue and (re)schedules the nightly run. Enrols with Nomarr if the code changed. |
-| `scheduler.OnCallback` | at `pp_schedule_cron` | Queues one job per user in `users` and returns at once (every hook call is capped at 30 s). |
+| `scheduler.OnCallback` | hourly, at the minute of `pp_schedule_time` | Does nothing except in the set local hour; then queues one job per user in `users` (once per local day) and returns at once (every hook call is capped at 30 s). Navidrome's cron runs on the server's clock and its images carry no time zone data, so the plugin carries Go's zone data and works out the local time itself. |
 | `taskworker.OnTaskExecute` | each queued job | Runs one step for one user: plays, describe, generate, write, commit, cleanup or mood. See [Personal playlists](#personal-playlists). |
 | `metadata.GetSimilarSongsByTrack` | Instant Mix, with `nomarr` in `Agents` | Asks Nomarr for songs that sound like the seed. See [Instant Mix](#instant-mix). |
 

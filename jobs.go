@@ -71,6 +71,9 @@ type job struct {
 	// write/commit: the playlist came from /playlist/generate, which applies
 	// min_songs; mood mixes ask for max_songs and are not held to it.
 	MinSongsApply bool `json:"min_songs_apply,omitempty"`
+	// plays/describe: a weekly schedule's other days read the plays only
+	// for the seasonal mixes (schedule.go).
+	SeasonsOnly bool `json:"seasons_only,omitempty"`
 }
 
 func enqueue(j job) error {
@@ -83,7 +86,7 @@ func enqueue(j job) error {
 }
 
 // enqueueUserJobs starts the run: one job per configured user.
-func enqueueUserJobs() error {
+func enqueueUserJobs(seasonsOnly bool) error {
 	if _, err := loadConfig(); err != nil {
 		logf(pdk.LogError, "playlist generation skipped: %v", err)
 		return err
@@ -100,11 +103,15 @@ func enqueueUserJobs() error {
 	}
 	var errs []error
 	for _, u := range users {
-		if err := enqueue(job{Kind: "plays", User: u, Start: true}); err != nil {
+		if err := enqueue(job{Kind: "plays", User: u, Start: true, SeasonsOnly: seasonsOnly}); err != nil {
 			errs = append(errs, fmt.Errorf("user %s: %w", u.Username, err))
 		}
 	}
-	logf(pdk.LogInfo, "queued playlist generation for %d users", len(users)-len(errs))
+	what := "playlist generation"
+	if seasonsOnly {
+		what = "the seasonal check"
+	}
+	logf(pdk.LogInfo, "queued %s for %d users", what, len(users)-len(errs))
 	return errors.Join(errs...)
 }
 
@@ -220,7 +227,7 @@ func playsJob(j job) (string, error) {
 		if err := kvSet(key, out); err != nil {
 			return "", fmt.Errorf("saving the play count: %w", err)
 		}
-		return fmt.Sprintf("counted %d plays", n), enqueue(job{Kind: "plays", User: j.User})
+		return fmt.Sprintf("counted %d plays", n), enqueue(job{Kind: "plays", User: j.User, SeasonsOnly: j.SeasonsOnly})
 	}
 	stats := rankPlays(pc.Counted)
 	// Only the top 200 and recently played tracks are ever described.
@@ -237,7 +244,7 @@ func playsJob(j job) (string, error) {
 	if err := saveJSON(describeKey(j.User.Username), describeState{Stats: kept, Described: map[string]songDescriptor{}}); err != nil {
 		return "", fmt.Errorf("saving the played tracks: %w", err)
 	}
-	if err := enqueue(job{Kind: "describe", User: j.User}); err != nil {
+	if err := enqueue(job{Kind: "describe", User: j.User, SeasonsOnly: j.SeasonsOnly}); err != nil {
 		return "", err // the count stays, so the retry ranks it again
 	}
 	return "queued describe", clearKey(j.User.Username, key)
@@ -341,6 +348,9 @@ func describeJob(j job) (string, error) {
 		logf(pdk.LogInfo, "user %s: none of the played tracks are still in the library, skipping", j.User.Username)
 		moods = nil
 	}
+	if j.SeasonsOnly {
+		types, moods = nil, nil
+	}
 	if len(moods) > 0 {
 		if err := saveJSON(historyKey(j.User.Username), history); err != nil {
 			return "", fmt.Errorf("saving the mood history: %w", err)
@@ -356,7 +366,7 @@ func describeJob(j job) (string, error) {
 			return "", err
 		}
 	}
-	if !retiredMoodsDone(j.User.Username) {
+	if !j.SeasonsOnly && !retiredMoodsDone(j.User.Username) {
 		if err := enqueue(job{Kind: "retired", User: j.User}); err != nil {
 			return "", err
 		}

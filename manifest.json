@@ -1,7 +1,7 @@
 {
   "name": "nomarr",
   "author": "xiaden",
-  "version": "0.17.1",
+  "version": "0.18.0",
   "description": "Nomarr audio-similarity Instant Mix, scheduled personal playlists and mood mixes",
   "website": "https://github.com/xiaden/nomarr-navidrome-plugin",
   "permissions": {
@@ -66,11 +66,31 @@
           "description": "Enable scheduled personal playlist generation from Nomarr",
           "default": false
         },
-        "pp_schedule_cron": {
+        "pp_schedule_time": {
           "type": "string",
-          "title": "Playlist Schedule (Cron)",
-          "description": "Cron expression for playlist generation schedule. Default: daily at 3 AM",
-          "default": "0 3 * * *"
+          "title": "Playlist Time",
+          "description": "When the nightly playlists are made, as 24-hour HH:MM in the time zone below.",
+          "default": "03:00",
+          "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$"
+        },
+        "pp_time_zone": {
+          "type": "string",
+          "title": "Time Zone",
+          "description": "Zone name for the playlist time and day, such as Pacific/Guam or Europe/Berlin; daylight saving is followed. Empty means UTC."
+        },
+        "pp_frequency": {
+          "type": "string",
+          "title": "How Often",
+          "description": "Daily, or weekly on the day below. On weekly, holiday mixes are still checked every day.",
+          "enum": ["daily", "weekly"],
+          "default": "daily"
+        },
+        "pp_weekday": {
+          "type": "string",
+          "title": "Day of the Week",
+          "description": "For weekly playlists: the day they are made, in the time zone above.",
+          "enum": ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"],
+          "default": "monday"
         },
         "users": {
           "type": "array",
@@ -182,7 +202,23 @@
         },
         {
           "type": "Control",
-          "scope": "#/properties/pp_schedule_cron"
+          "scope": "#/properties/pp_schedule_time"
+        },
+        {
+          "type": "Control",
+          "scope": "#/properties/pp_time_zone"
+        },
+        {
+          "type": "Control",
+          "scope": "#/properties/pp_frequency"
+        },
+        {
+          "type": "Control",
+          "scope": "#/properties/pp_weekday",
+          "rule": {
+            "effect": "SHOW",
+            "condition": {"scope": "#/properties/pp_frequency", "schema": {"const": "weekly"}}
+          }
         },
         {
           "type": "Control",

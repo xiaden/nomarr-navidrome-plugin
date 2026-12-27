@@ -13,7 +13,6 @@ import (
 
 const (
 	defaultBackbone    = "effnet"
-	defaultCron        = "0 3 * * *"
 	playlistScheduleID = "nomarr-playlist-gen"
 )
 

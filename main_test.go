@@ -1450,3 +1450,85 @@ func TestVersionsAgree(t *testing.T) {
 		t.Fatalf("manifest.json version %q, pluginVersion %q (%v)", m.Version, pluginVersion, err)
 	}
 }
+
+func mustSchedule(t *testing.T, clock, zone, freq, day string) playlistSchedule {
+	t.Helper()
+	s, err := parseSchedule(clock, zone, freq, day)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// REQ schedule: the run is set as a time and a time zone (empty = UTC), and
+// fires at that local time whatever the server's clock: 03:00 in Guam is
+// 17:00 UTC; New York follows daylight saving (08:00 UTC in January, 07:00
+// in July); India's half-hour offset fires at minute 30.
+func TestScheduleFollowsTheTimeZone(t *testing.T) {
+	for _, c := range []struct {
+		zone, cron string
+		fire       time.Time
+	}{
+		{"Pacific/Guam", "0 * * * *", time.Date(2026, 12, 27, 17, 0, 0, 0, time.UTC)},
+		{"America/New_York", "0 * * * *", time.Date(2027, 1, 10, 8, 0, 0, 0, time.UTC)},
+		{"America/New_York", "0 * * * *", time.Date(2027, 7, 10, 7, 0, 0, 0, time.UTC)},
+		{"Asia/Kolkata", "30 * * * *", time.Date(2027, 1, 10, 21, 30, 0, 0, time.UTC)},
+		{"", "0 * * * *", time.Date(2027, 1, 10, 3, 0, 0, 0, time.UTC)},
+	} {
+		s := mustSchedule(t, "03:00", c.zone, "", "")
+		if got := s.cron(c.fire); got != c.cron {
+			t.Errorf("%s: cron %q, want %q", c.zone, got, c.cron)
+		}
+		if kind, _ := s.fireKind(c.fire); kind != "full" {
+			t.Errorf("%s: fire at %s is %q, want full", c.zone, c.fire, kind)
+		}
+		if kind, _ := s.fireKind(c.fire.Add(-time.Hour)); kind != "" {
+			t.Errorf("%s: the hour before ran %q", c.zone, kind)
+		}
+	}
+	for _, bad := range [][4]string{{"3am", "", "", ""}, {"24:00", "", "", ""}, {"03:00", "Guam Time", "", ""},
+		{"03:00", "", "monthly", ""}, {"03:00", "", "weekly", ""}} {
+		if _, err := parseSchedule(bad[0], bad[1], bad[2], bad[3]); err == nil {
+			t.Errorf("%v accepted", bad)
+		}
+	}
+}
+
+// REQ schedule: weekly runs on the set day counted in the chosen zone
+// (Monday 03:00 in Guam is Sunday 17:00 UTC); the other days check only the
+// seasonal mixes, so a holiday mix still appears and goes with its window.
+func TestWeeklyRunsOnTheLocalDay(t *testing.T) {
+	s := mustSchedule(t, "03:00", "Pacific/Guam", "weekly", "Monday")
+	sunday17z := time.Date(2026, 12, 27, 17, 0, 0, 0, time.UTC) // Monday 03:00 in Guam
+	if kind, day := s.fireKind(sunday17z); kind != "full" || day != "2026-12-28" {
+		t.Fatalf("Monday in Guam: %q %s", kind, day)
+	}
+	if kind, _ := s.fireKind(sunday17z.Add(24 * time.Hour)); kind != "seasons" {
+		t.Fatalf("Tuesday in Guam: %q, want seasons", kind)
+	}
+}
+
+// REQ schedule: each local day runs once, even when daylight saving repeats
+// the hour; a seasons-only day reads the plays but asks only for the seasons.
+func TestScheduleFireRunsOncePerDay(t *testing.T) {
+	cfg := map[string]string{"nomarr_url": "https://nomarr.example.org/", "pp_schedule_time": "03:00",
+		"pp_time_zone": "Pacific/Guam", "pp_frequency": "weekly", "pp_weekday": "monday", "users": `[{"username":"ann"}]`}
+	withConfig(t, cfg)
+	q := fakeQueue(t)
+	oldNow := nowFunc
+	t.Cleanup(func() { nowFunc = oldNow })
+	nowFunc = func() time.Time { return time.Date(2026, 12, 28, 17, 0, 0, 0, time.UTC) } // Tuesday 03:00 Guam
+	for range 2 {
+		if err := onScheduleFire(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(*q) != 1 {
+		t.Fatalf("queued %d jobs, want one plays job", len(*q))
+	}
+	var j job
+	_ = json.Unmarshal((*q)[0], &j)
+	if j.Kind != "plays" || !j.SeasonsOnly {
+		t.Fatalf("job %+v, want a seasons-only plays job", j)
+	}
+}
