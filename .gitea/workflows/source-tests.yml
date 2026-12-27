@@ -1,0 +1,52 @@
+# The plugin's full checks for exactly one commit. Mana's GitHub publisher starts it for each
+# commit on main, and nothing goes to GitHub until it is green: the result of this run is the
+# answer. Same checks as .forge/testing/pre.yaml, in the same pinned image.
+name: source-tests
+run-name: "nomarr-navidrome-plugin ${{ inputs.sha }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Full id of the plugin commit to test
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: source-tests-${{ inputs.sha }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container:
+      image: golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e
+    env:
+      ASKED: ${{ inputs.sha }}
+      SOURCE: ${{ gitea.server_url }}/${{ gitea.repository }}.git
+      GOFLAGS: -mod=readonly
+      GOTOOLCHAIN: local
+    steps:
+      - name: Check out exactly that commit
+        run: |
+          if ! printf '%s' "$ASKED" | grep -qxE '[0-9a-f]{40}'; then echo "Not a full commit id."; exit 1; fi
+          git init -q src && cd src
+          git fetch -q --depth 1 "$SOURCE" "$ASKED"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$ASKED"
+      - name: go vet
+        working-directory: src
+        run: go vet ./...
+      - name: go vet (wasip1/wasm)
+        working-directory: src
+        run: GOOS=wasip1 GOARCH=wasm go vet ./...
+      - name: go test
+        working-directory: src
+        run: go test -count=1 ./...
+      - name: No compiled plugin files committed
+        working-directory: src
+        run: "! git ls-files | grep -E '\\.(wasm|ndp)$'"
