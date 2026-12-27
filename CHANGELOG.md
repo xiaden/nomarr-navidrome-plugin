@@ -3,6 +3,11 @@
 All notable changes to the plugin. Versions follow [Semantic Versioning](https://semver.org/);
 before 1.0.0 a minor version may change behaviour.
 
+## 0.18.1 (2026-12-28)
+
+- The enrolment code is masked in Navidrome's plugin settings, like a
+  password. The README now says to clear it once the plugin has enrolled.
+
 ## 0.18.0 (2026-12-27)
 
 - The schedule is a time, a time zone, daily or weekly, and a day for

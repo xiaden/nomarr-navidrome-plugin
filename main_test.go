@@ -1453,6 +1453,37 @@ func TestVersionsAgree(t *testing.T) {
 	}
 }
 
+// REQ secrets: the settings page never shows the enrolment code in plain text;
+// Navidrome masks a field whose uiSchema control has format "password".
+func TestEnrolmentCodeIsMasked(t *testing.T) {
+	raw, err := os.ReadFile("manifest.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m struct {
+		Config struct {
+			UISchema struct {
+				Elements []struct {
+					Scope   string
+					Options struct{ Format string }
+				}
+			} `json:"uiSchema"`
+		}
+	}
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range m.Config.UISchema.Elements {
+		if e.Scope == "#/properties/enrolment_code" {
+			if e.Options.Format != "password" {
+				t.Fatalf("enrolment_code control has format %q, want password", e.Options.Format)
+			}
+			return
+		}
+	}
+	t.Fatal("no enrolment_code control in the uiSchema")
+}
+
 func mustSchedule(t *testing.T, clock, zone, freq, day string) playlistSchedule {
 	t.Helper()
 	s, err := parseSchedule(clock, zone, freq, day)

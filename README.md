@@ -192,8 +192,9 @@ with admin rights.
    (`NOMARR_NAVIDROME_CF_ACCESS_FILE`), a Cloudflare Access service token. It
    keeps both in its KV store, which no Navidrome API exposes, and logs
    `enrolled with Nomarr as client …`.
-4. The spent code may stay in the settings: it is only traded again if it
-   changes. A refused code leaves earlier credentials in use.
+4. Clear `enrolment_code` and save: the plugin keeps its credential. The
+   settings page masks the code, but Navidrome's API still returns it to every
+   admin. A refused code leaves earlier credentials in use.
 
 Nomarr lists clients at `GET /api/web/api-key/navidrome-clients` and revokes
 one with `DELETE /api/web/api-key/navidrome-clients/{id}`. After a revoke, enter
