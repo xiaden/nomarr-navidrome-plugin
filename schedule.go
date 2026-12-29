@@ -165,8 +165,11 @@ func onScheduleFire() error {
 	if last, found, err := kvGet(lastRunKey); err == nil && found && string(last) == day {
 		return nil
 	}
+	if err := enqueueUserJobs(kind == "seasons"); err != nil {
+		return err // the day stays open: nothing, or not everything, was queued
+	}
 	if err := kvSet(lastRunKey, []byte(day)); err != nil {
 		logf(pdk.LogWarn, "recording the run day: %v", err)
 	}
-	return enqueueUserJobs(kind == "seasons")
+	return nil
 }

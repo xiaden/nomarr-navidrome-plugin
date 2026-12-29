@@ -82,7 +82,22 @@ func enqueue(j job) error {
 		return err
 	}
 	_, err = enqueueFunc(playlistQueue, raw)
+	if err != nil && strings.Contains(err.Error(), "does not exist") {
+		// The queue could not be made at start (Navidrome's queue file was
+		// locked). Make it now, or every run is lost until a restart.
+		if err = createQueue(); err == nil {
+			_, err = enqueueFunc(playlistQueue, raw)
+		}
+	}
 	return err
+}
+
+// createQueue makes the playlist job queue; one that is already there is fine.
+func createQueue() error {
+	if err := createQueueFunc(playlistQueue, queueConfig); err != nil && !strings.Contains(err.Error(), "already exists") {
+		return fmt.Errorf("creating the playlist task queue: %w", err)
+	}
+	return nil
 }
 
 // enqueueUserJobs starts the run: one job per configured user.

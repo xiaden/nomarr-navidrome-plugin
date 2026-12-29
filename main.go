@@ -10,8 +10,6 @@
 package main
 
 import (
-	"strings"
-
 	"github.com/navidrome/navidrome/plugins/pdk/go/lifecycle"
 	"github.com/navidrome/navidrome/plugins/pdk/go/metadata"
 	"github.com/navidrome/navidrome/plugins/pdk/go/pdk"
@@ -19,7 +17,7 @@ import (
 	"github.com/navidrome/navidrome/plugins/pdk/go/taskworker"
 )
 
-var pluginVersion = "0.18.1" // set at build time with -ldflags "-X main.pluginVersion=..." when built by Mana
+var pluginVersion = "0.18.2" // set at build time with -ldflags "-X main.pluginVersion=..." when built by Mana
 
 type nomarrPlugin struct{}
 
@@ -37,8 +35,8 @@ func (p *nomarrPlugin) OnInit() error {
 	if _, err := loadConfig(); err != nil {
 		logf(pdk.LogWarn, "%v", err)
 	}
-	if err := createQueueFunc(playlistQueue, queueConfig); err != nil && !strings.Contains(err.Error(), "already exists") {
-		logf(pdk.LogError, "creating the playlist task queue: %v", err)
+	if err := createQueue(); err != nil {
+		logf(pdk.LogError, "%v; the next run tries again", err)
 	}
 	enabled, _ := configFunc("pp_enabled")
 	if enabled != "true" {

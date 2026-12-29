@@ -3,6 +3,14 @@
 All notable changes to the plugin. Versions follow [Semantic Versioning](https://semver.org/);
 before 1.0.0 a minor version may change behaviour.
 
+## 0.18.2 (2026-12-29)
+
+- A nightly run is no longer lost when Navidrome's job queue file was locked
+  while the plugin started: the run makes the queue itself and carries on.
+  Before, every run failed with `queue "nomarr-playlists" does not exist`
+  until the plugin was restarted.
+- A day counts as run only once its jobs are queued.
+
 ## 0.18.1 (2026-12-28)
 
 - The enrolment code is masked in Navidrome's plugin settings, like a

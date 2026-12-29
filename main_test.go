@@ -1541,6 +1541,39 @@ func TestWeeklyRunsOnTheLocalDay(t *testing.T) {
 	}
 }
 
+// REQ schedule: a run is not lost because the job queue is missing (its file
+// was locked at start): the run makes the queue. While that fails too, the day
+// is not marked as run.
+func TestRunMakesAMissingQueue(t *testing.T) {
+	withConfig(t, map[string]string{"nomarr_url": "https://nomarr.example.org/", "pp_schedule_time": "03:00",
+		"pp_time_zone": "Pacific/Guam", "users": `[{"username":"ann"}]`})
+	oldNow, oldEnq, oldCreate := nowFunc, enqueueFunc, createQueueFunc
+	t.Cleanup(func() { nowFunc, enqueueFunc, createQueueFunc = oldNow, oldEnq, oldCreate })
+	nowFunc = func() time.Time { return time.Date(2026, 12, 28, 17, 0, 0, 0, time.UTC) }
+	made, locked, queued := false, true, 0
+	createQueueFunc = func(string, host.QueueConfig) error {
+		if locked {
+			return errors.New("creating queue: database is locked")
+		}
+		made = true
+		return nil
+	}
+	enqueueFunc = func(name string, _ []byte) (string, error) {
+		if !made {
+			return "", fmt.Errorf("queue %q does not exist", name)
+		}
+		queued++
+		return "id", nil
+	}
+	if err := onScheduleFire(); err == nil {
+		t.Fatal("a run that queued nothing reported success")
+	}
+	locked = false
+	if err := onScheduleFire(); err != nil || queued != 1 {
+		t.Fatalf("queued %d jobs (%v), want 1", queued, err)
+	}
+}
+
 // REQ schedule: each local day runs once, even when daylight saving repeats
 // the hour; a seasons-only day reads the plays but asks only for the seasons.
 func TestScheduleFireRunsOncePerDay(t *testing.T) {
